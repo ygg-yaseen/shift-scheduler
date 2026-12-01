@@ -1,0 +1,14 @@
+{
+  "name": "shift-scheduler",
+  "version": "1.0.0",
+  "description": "24/7 employee shift scheduler with teams, priority time, priority employees and weekly locking",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  }
+}
