@@ -11,6 +11,7 @@ npm run seed         # optional: demo "Support" team with 9 employees
 
 ```bash
 brew tap ygg-yaseen/tap git@github.com:ygg-yaseen/homebrew-tap.git   # needs access to both private repos
+brew trust --formula ygg-yaseen/tap/shift-scheduler                  # one-time: allow this third-party formula
 brew install shift-scheduler
 brew services start shift-scheduler   # runs in the background, starts at login: http://localhost:3000
 # or run it in the foreground:  shift-scheduler
