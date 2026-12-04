@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+// Command-line entry point: `shift-scheduler [start|seed [team name]|version|help]`.
+import { readFileSync } from 'node:fs';
+
+const [cmd = 'start', ...rest] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+switch (cmd) {
+  case 'start':
+    await import('../server.js');
+    break;
+  case 'seed':
+    process.argv = [process.argv[0], 'seed.js', ...rest]; // seed.js reads the team name from argv[2]
+    await import('../seed.js');
+    break;
+  case 'version':
+  case '--version':
+  case '-v':
+    console.log(pkg.version);
+    break;
+  case 'help':
+  case '--help':
+  case '-h':
+    console.log(`Shift Scheduler ${pkg.version}
+
+Usage:
+  shift-scheduler [start]        Run the web app (default)
+  shift-scheduler seed [team]    Add a demo team with sample employees
+  shift-scheduler version        Print the version
+
+Settings (environment variables):
+  PORT            Port to listen on (default 3000)
+  DB_PATH         SQLite database file
+  COOKIE_SECURE   Set to 1 when served over HTTPS
+  TRUST_PROXY     Set to 1 behind a reverse proxy that sets X-Forwarded-For
+  TOTP_ISSUER     Name shown in authenticator apps`);
+    break;
+  default:
+    console.error(`Unknown command "${cmd}". Run "shift-scheduler help".`);
+    process.exit(1);
+}

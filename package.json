@@ -10,5 +10,8 @@
   "scripts": {
     "start": "node server.js",
     "seed": "node seed.js"
+  },
+  "bin": {
+    "shift-scheduler": "bin/shift-scheduler.js"
   }
 }
