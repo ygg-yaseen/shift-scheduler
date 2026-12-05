@@ -122,7 +122,7 @@ const startOptions = (step) => {
   for (let t = 0; t < 1440; t += step) out.push(`${pad(Math.floor(t / 60))}:${pad(t % 60)}`);
   return out;
 };
-// Priority days: bitmask of weekdays, bit 0 = Sunday.
+// Office days: bitmask of weekdays, bit 0 = Sunday.
 const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const isPrioDay = (team, weekday) => ((team.priority_days ?? 127) >> (((weekday % 7) + 7) % 7)) & 1;
 // Weekdays in the team's week order, e.g. [1, 2, ..., 6, 0] for Monday weeks.
@@ -462,7 +462,7 @@ async function renderDashboard(seq) {
   if (seq !== renderSeq) return;
 
   const { team, schedule, rows, analysis, canManage, pinnedCount, myEmployeeId, suggestions } = data;
-  // Coverage for this week: '247' (round the clock) or 'priority' (everyone in priority time only).
+  // Coverage for this week: '247' (round the clock) or 'priority' (everyone in office time only).
   const priorityOnly = data.coverage === 'priority';
   const DAYS = data.dayNames;
   state.week = data.week;
@@ -493,18 +493,18 @@ async function renderDashboard(seq) {
       : '<span class="pill draft">Draft</span>';
 
   const covStat = !analysis
-    ? `<div class="stat"><span>Coverage</span><b>—</b><small>No schedule for this week${priorityOnly ? ' · priority time only' : ''}</small></div>`
+    ? `<div class="stat"><span>Coverage</span><b>—</b><small>No schedule for this week${priorityOnly ? ' · office time only' : ''}</small></div>`
     : analysis.fullCoverage
       ? priorityOnly
-        ? `<div class="stat ok"><span>Coverage</span><b>Priority time covered</b><small>Every priority hour has ${min}+ on duty · no 24/7 this week</small></div>`
+        ? `<div class="stat ok"><span>Coverage</span><b>Office time covered</b><small>Every office hour has ${min}+ on duty · no 24/7 this week</small></div>`
         : `<div class="stat ok"><span>Coverage</span><b>24/7 covered</b><small>Every hour has ${min}+ on duty${analysis.carriedOver ? ' (incl. carry-over from last week)' : ''}</small></div>`
-      : `<div class="stat bad"><span>Coverage</span><b>${analysis.uncoveredHours}h ${priorityOnly ? 'of priority time ' : ''}uncovered</b><small>${analysis.gaps.length} gap${analysis.gaps.length === 1 ? '' : 's'} this week</small></div>`;
+      : `<div class="stat bad"><span>Coverage</span><b>${analysis.uncoveredHours}h ${priorityOnly ? 'of office time ' : ''}uncovered</b><small>${analysis.gaps.length} gap${analysis.gaps.length === 1 ? '' : 's'} this week</small></div>`;
 
   const pw = analysis?.priorityWindow;
   const stats = `
     <div class="stats">
       ${covStat}
-      <div class="stat"><span>Priority time</span><b>${team.priority_start}–${team.priority_end}</b><small>${prioDaysLabel(team)}${pw ? ` · avg ${pw.avg} on duty · min ${pw.min}` : ''}</small></div>
+      <div class="stat"><span>Office time</span><b>${team.priority_start}–${team.priority_end}</b><small>${prioDaysLabel(team)}${pw ? ` · avg ${pw.avg} on duty · min ${pw.min}` : ''}</small></div>
       <div class="stat"><span>Team</span><b>${rows.filter((r) => r.active).length} employees</b><small>${rows.filter((r) => r.priority === 0 && r.active).length} at priority 0</small></div>
       <div class="stat"><span>Shifts</span><b>${team.shift_hours}h × 5 days</b><small>${BANDS.map((b) => `<span><i class="dot ${b.cls}"></i>${b.label}</span>`).join('')}</small></div>
     </div>`;
@@ -589,7 +589,7 @@ async function renderDashboard(seq) {
           .map(
             (hours, d) => `<td><div class="heat">${hours
               .map((n, h) => {
-                // Priority-time-only weeks: hours outside priority time don't need anyone.
+                // Office-time-only weeks: hours outside office time don't need anyone.
                 const needed = !priorityOnly || analysis.priorityHours?.[d][h];
                 const lvl = n < min ? (needed ? 'l0' : 'na') : n === min ? 'l1' : n === min + 1 ? 'l2' : 'l3';
                 const at = T + h * 60; // hour h of the day starts at the week start time
@@ -617,7 +617,7 @@ async function renderDashboard(seq) {
           problems.length
             ? `<ul class="checks">${shown.map((p) => `<li class="${p.kind}">${p.m}</li>`).join('')}</ul>
                ${problems.length > shown.length ? `<p class="muted small">+${problems.length - shown.length} more</p>` : ''}`
-            : `<p class="ok-text">All good: ${priorityOnly ? 'priority time fully covered, everyone in priority time' : 'full 24/7 coverage, 5 shifts per person'}, priority, rest and days-off rules met.</p>`
+            : `<p class="ok-text">All good: ${priorityOnly ? 'office time fully covered, everyone in office time' : 'full 24/7 coverage, 5 shifts per person'}, priority, rest and days-off rules met.</p>`
         }
       </section>`
     : '';
@@ -678,10 +678,10 @@ async function renderDashboard(seq) {
       ${statusPill}
       ${
         canManage && !locked && !data.past
-          ? `<label class="field-inline coverage-pick" title="24/7: round-the-clock coverage. Priority time only: everyone works during priority time (${team.priority_start}–${team.priority_end}) on priority days (${prioDaysLabel(team)}); other days and nights aren't staffed.">Coverage
-              <select id="coverage">${[['247', '24/7'], ['priority', 'Priority time only']].map(([v, l]) => `<option value="${v}" ${data.coverage === v ? 'selected' : ''}>${l}${team.default_coverage === v ? ' (team default)' : ''}</option>`).join('')}</select></label>`
+          ? `<label class="field-inline coverage-pick" title="24/7: round-the-clock coverage. Office time only: everyone works during office time (${team.priority_start}–${team.priority_end}) on office days (${prioDaysLabel(team)}); other days and nights aren't staffed.">Coverage
+              <select id="coverage">${[['247', '24/7'], ['priority', 'Office time only']].map(([v, l]) => `<option value="${v}" ${data.coverage === v ? 'selected' : ''}>${l}${team.default_coverage === v ? ' (team default)' : ''}</option>`).join('')}</select></label>`
           : priorityOnly
-            ? `<span class="pill" title="Everyone works during priority time; no 24/7 coverage this week">Priority time only</span>`
+            ? `<span class="pill" title="Everyone works during office time; no 24/7 coverage this week">Office time only</span>`
             : ''
       }
       <div class="spacer"></div>
@@ -714,7 +714,7 @@ async function renderDashboard(seq) {
       </div>
       ${
         analysis
-          ? `<div class="legend"><span><i class="l0"></i>below minimum</span><span><i class="l1"></i>minimum</span><span><i class="l2"></i>+1</span><span><i class="l3"></i>+2 or more</span>${priorityOnly ? '<span><i class="na"></i>not needed this week</span>' : ''}<span><i class="pw-key"></i>priority time</span>${canManage ? '<span><i class="pin-key"></i>set manually (kept on regenerate)</span>' : ''}</div>`
+          ? `<div class="legend"><span><i class="l0"></i>below minimum</span><span><i class="l1"></i>minimum</span><span><i class="l2"></i>+1</span><span><i class="l3"></i>+2 or more</span>${priorityOnly ? '<span><i class="na"></i>not needed this week</span>' : ''}<span><i class="pw-key"></i>office time</span>${canManage ? '<span><i class="pin-key"></i>set manually (kept on regenerate)</span>' : ''}</div>`
           : ''
       }
     </section>
@@ -739,7 +739,7 @@ async function renderDashboard(seq) {
   });
   $('#coverage')?.addEventListener('change', (e) => {
     const value = e.target.value;
-    const label = value === 'priority' ? 'priority time only' : '24/7 coverage';
+    const label = value === 'priority' ? 'office time only' : '24/7 coverage';
     act(async () => {
       await api('PUT', '/api/schedule/coverage', { team: team.id, week: state.week, coverage: value });
       if (schedule && confirm(`This week is now ${label}. Regenerate the schedule to match?${pinnedCount ? ` Your ${pinnedCount} manual change${pinnedCount === 1 ? '' : 's'} will be kept.` : ''}`)) {
@@ -887,10 +887,10 @@ async function renderConfig(seq) {
         </div>
         <form id="team-form" class="grid-form">
           <label>Team name<input name="name" value="${esc(team.name)}" ${isSuper ? '' : 'disabled'} maxlength="60"></label>
-          <label>Priority time starts<input type="time" step="900" name="priority_start" value="${team.priority_start}" required></label>
-          <label>Priority time ends<input type="time" step="900" name="priority_end" value="${team.priority_end}" required></label>
+          <label>Office time starts<input type="time" step="900" name="priority_start" value="${team.priority_start}" required></label>
+          <label>Office time ends<input type="time" step="900" name="priority_end" value="${team.priority_end}" required></label>
           <fieldset class="days-pick">
-            <legend>Priority days</legend>
+            <legend>Office days</legend>
             <div>${weekOrder(team).map((w) => `<label class="day-chk"><input type="checkbox" name="prio_day_${w}" ${isPrioDay(team, w) ? 'checked' : ''}><span>${SHORT_DAYS[w]}</span></label>`).join('')}</div>
             <small>Priority 0 rules apply on these days only</small>
           </fieldset>
@@ -907,7 +907,7 @@ async function renderConfig(seq) {
           <label>Coverage
             <select name="default_coverage">
               <option value="247" ${team.default_coverage === 'priority' ? '' : 'selected'}>24/7, every day</option>
-              <option value="priority" ${team.default_coverage === 'priority' ? 'selected' : ''}>Priority time on priority days only</option>
+              <option value="priority" ${team.default_coverage === 'priority' ? 'selected' : ''}>Office time on office days only</option>
             </select>
             <small>Default for every week. Single weeks can be changed on the Dashboard.</small></label>
           <label>Minimum staff on duty<input type="number" name="min_per_slot" min="1" max="20" value="${team.min_per_slot}" required><small>At every hour, 24/7</small></label>
@@ -920,8 +920,8 @@ async function renderConfig(seq) {
     ? `<section class="card">
         <h2>Employees <span class="muted">(${active.length} active)</span></h2>
         <p class="muted small">
-          <b>Priority 0</b>: must spend most of each shift inside priority time (${team.priority_start}–${team.priority_end}, ${prioDaysLabel(team).replace(/^Every day$/, "every day")}).
-          <b>Priority 1–9</b>: not required to be in priority time; lower numbers are preferred for it when coverage allows.
+          <b>Priority 0</b>: must spend most of each shift inside office time (${team.priority_start}–${team.priority_end}, ${prioDaysLabel(team).replace(/^Every day$/, "every day")}).
+          <b>Priority 1–9</b>: not required to be in office time; lower numbers are preferred for it when coverage allows.
           Everyone works ${team.shift_hours}h × 5 days with 2 days off. Whether the 2 days off must be together is set per week on the Dashboard.
         </p>
         <form id="add-emp" class="inline">

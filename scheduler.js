@@ -16,9 +16,9 @@
 //   hard: 5 shifts/week, days-off pattern (consecutive if the employee needs it),
 //         minimum rest between an employee's shifts
 //   1. 24/7 coverage: every slot has at least `min_per_slot` people
-//   2. priority-0 employees spend most of each shift inside priority time
-//   3. even staffing (priority time may carry more people), lower priority numbers
-//      nudged toward priority time, similar start times on consecutive days
+//   2. priority-0 employees spend most of each shift inside office time
+//   3. even staffing (office time may carry more people), lower priority numbers
+//      nudged toward office time, similar start times on consecutive days
 
 export const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export const WORK_DAYS = 5;
@@ -27,7 +27,7 @@ const DAY_MIN = 1440;
 const PER_DAY = DAY_MIN / SLOT;
 const WEEK = PER_DAY * 7;
 const DEFICIT_COST = 100;      // per person missing per 15-minute slot
-const P0_PENALTY = 60;         // per priority-0 shift mostly outside priority time
+const P0_PENALTY = 60;         // per priority-0 shift mostly outside office time
 const CONSISTENCY_PER_HOUR = 1.5; // per hour of start-time change between consecutive days
 
 export function parseHM(s) {
@@ -67,12 +67,12 @@ export function addDaysISO(iso, n) {
   return d.toISOString().slice(0, 10);
 }
 
-// Priority days are a bitmask of calendar weekdays (bit 0 = Sunday ... bit 6 = Saturday).
+// Office days are a bitmask of calendar weekdays (bit 0 = Sunday ... bit 6 = Saturday).
 export const ALL_DAYS_MASK = 127;
 export const isPriorityWeekday = (mask, weekday) => ((mask ?? ALL_DAYS_MASK) >> weekday) & 1;
 
 // `firstWeekday` is the calendar weekday of the schedule's first day (0 = Sunday), so that
-// priority days line up with the right columns whatever day the week starts on.
+// office days line up with the right columns whatever day the week starts on.
 export function teamModel(team, firstWeekday = 1) {
   const len = Math.round((team.shift_hours * 60) / SLOT);
   const T = parseHM(team.week_start_time ?? '00:00') ?? 0; // minutes after midnight the week (and every day) starts
@@ -81,10 +81,10 @@ export function teamModel(team, firstWeekday = 1) {
   const pe = Math.floor(parseHM(team.priority_end) / SLOT);
   let windowLen = 0;
   for (let i = ps; i !== pe; i = (i + 1) % PER_DAY) windowLen++;
-  // Priority days are calendar days. A day's priority time belongs to the calendar day it starts on
+  // Office days are calendar days. A day's office time belongs to the calendar day it starts on
   // (an overnight window runs into the next day); `calPrio(c)` is for the c-th calendar date of the week.
   const calPrio = (c) => !!isPriorityWeekday(team.priority_days, (((firstWeekday + c) % 7) + 7) % 7);
-  // A schedule day is a priority day if a priority window starts inside it. With a late week start
+  // A schedule day is an office day if an office-time window starts inside it. With a late week start
   // time, a window starting before it belongs to the previous schedule day.
   const isPrio = (d) => windowLen > 0 && (ps * SLOT >= T ? calPrio(d) : calPrio(d + 1));
   const SPAN = WEEK + 2 * PER_DAY;
@@ -96,7 +96,7 @@ export function teamModel(team, firstWeekday = 1) {
       if (x >= 0 && x < SPAN) window[x] = 1;
     }
   }
-  const overlap = new Int32Array(WEEK); // priority-time slots covered by a shift starting at absolute slot x
+  const overlap = new Int32Array(WEEK); // office-time slots covered by a shift starting at absolute slot x
   for (let x = 0; x < WEEK; x++) {
     for (let i = 0; i < len; i++) overlap[x] += window[x + i];
   }
@@ -110,7 +110,7 @@ export function teamModel(team, firstWeekday = 1) {
     rel,
     hasPriority: [0, 1, 2, 3, 4, 5, 6].some(isPrio),
     overlapAt: (d, startMin) => overlap[d * PER_DAY + Math.floor(startMin / SLOT)],
-    // "Most of the shift" in priority time; capped by the window length if it is short.
+    // "Most of the shift" in office time; capped by the window length if it is short.
     p0Need: Math.min(windowLen, Math.floor(len / 2) + 1),
     min: team.min_per_slot,
     restMin: team.min_rest_hours * 60,
@@ -190,7 +190,7 @@ export function generate(team, employees, prevRows = [], { pinned = {}, prefs = 
   // coverage; next week's schedule picks them up as carry-over.
   const SPAN = WEEK + m.len;
   const weight = new Float64Array(SPAN);
-  for (let x = 0; x < SPAN; x++) weight[x] = m.window[x] ? 0.5 : 1; // cheaper to stack people in priority time
+  for (let x = 0; x < SPAN; x++) weight[x] = m.window[x] ? 0.5 : 1; // cheaper to stack people in office time
 
   // Start times this employee may get this week. A window too narrow for the start step falls back to any time.
   const allowedStarts = (pref) => {
@@ -235,7 +235,7 @@ export function generate(team, employees, prevRows = [], { pinned = {}, prefs = 
     };
   });
 
-  // Priority rules only apply on priority days.
+  // Priority rules only apply on office days.
   const shiftCost = (e, d, s) => {
     if (!m.isPrio(d)) return 0;
     const o = m.overlapAt(d, s);
@@ -556,30 +556,30 @@ export function generate(team, employees, prevRows = [], { pinned = {}, prefs = 
 }
 
 /**
- * "Priority time only" weeks: no 24/7 requirement. Everyone works on priority days, with each shift
- * placed to cover as much priority time as possible.
- * - Shifts per person: 5, or fewer if the week has fewer priority days (days off = the other days).
- *   With more than 5 priority days, the extra days off are spread so each day is staffed evenly.
- * - Start time: when the shift is at least as long as priority time, it starts when priority time
- *   starts. When priority time is longer, start times are staggered across it so it stays covered.
+ * "Office time only" weeks: no 24/7 requirement. Everyone works on office days, with each shift
+ * placed to cover as much office time as possible.
+ * - Shifts per person: 5, or fewer if the week has fewer office days (days off = the other days).
+ *   With more than 5 office days, the extra days off are spread so each day is staffed evenly.
+ * - Start time: when the shift is at least as long as office time, it starts when office time
+ *   starts. When office time is longer, start times are staggered across it so it stays covered.
  * - Pinned cells and weekly start-time preferences are respected where possible.
- * Throws if the team has no priority time or no priority day falls in this week.
+ * Throws if the team has no office time or no office day falls in this week.
  */
 export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {}, firstWeekday = 1 } = {}) {
   if (!employees.length) return {};
   const m = teamModel(team, firstWeekday);
   const prioDays = [0, 1, 2, 3, 4, 5, 6].filter(m.isPrio);
-  if (!prioDays.length) throw new Error('Priority time only needs priority time and at least one priority day in this week. Check the team settings.');
+  if (!prioDays.length) throw new Error('Office time only needs office time and at least one office day in this week. Check the team settings.');
   const target = Math.min(WORK_DAYS, prioDays.length);
 
   const ps = parseHM(team.priority_start);
   const pe = parseHM(team.priority_end);
   const clockStarts = [];
   for (let s = 0; s < DAY_MIN; s += m.step) clockStarts.push(s);
-  // Shifts may start exactly when priority time starts (and end exactly when it ends), even if that
+  // Shifts may start exactly when office time starts (and end exactly when it ends), even if that
   // is off the start-time step, e.g. 10:30 with hourly starts; otherwise the first half hour is empty.
   for (const extra of [ps, (((pe - m.lenMin) % DAY_MIN) + DAY_MIN) % DAY_MIN]) if (!clockStarts.includes(extra)) clockStarts.push(extra);
-  // Start times (wall clock) giving the most priority time on day d, earliest first.
+  // Start times (wall clock) giving the most office time on day d, earliest first.
   const bestStarts = (d) => {
     let best = -1;
     let list = [];
@@ -592,7 +592,7 @@ export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {},
     }
     return list.sort((a, b) => m.rel(a) - m.rel(b));
   };
-  const covered = m.lenMin >= m.windowLen * SLOT; // one shift covers the whole priority window
+  const covered = m.lenMin >= m.windowLen * SLOT; // one shift covers the whole office-time window
 
   const load = new Int32Array(7); // people working each day so far
   const order = employees.map((e, i) => ({ e, i })).sort((a, b) => a.e.priority - b.e.priority || a.i - b.i);
@@ -606,8 +606,8 @@ export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {},
       row[d] = pin[d];
       working++;
     }
-    // Working days: priority days not pinned, least-staffed first. With adjacent days off wanted and
-    // two of them to place among priority days (all 7 are priority), keep the pair together.
+    // Working days: office days not pinned, least-staffed first. With adjacent days off wanted and
+    // two of them to place among office days (all 7 are priority), keep the pair together.
     const free = prioDays.filter((d) => pin[d] === undefined && row[d] === null);
     const need = Math.max(0, target - working);
     let chosen;
@@ -649,7 +649,7 @@ export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {},
  */
 export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { coverage: coverageMode = '247' } = {}) {
   const m = teamModel(team, Math.max(0, WEEKDAY_NAMES.indexOf(names[0])));
-  // In "priority time only" weeks only priority time must be staffed; elsewhere 24/7.
+  // In "office time only" weeks only office time must be staffed; elsewhere 24/7.
   const priorityOnly = coverageMode === 'priority';
   const required = (x) => !priorityOnly || m.window[x] === 1;
   const prioDayCount = [0, 1, 2, 3, 4, 5, 6].filter(m.isPrio).length;
@@ -665,7 +665,7 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { 
   }
 
   // Lowest head-count within each hour of each schedule day (for the coverage heat strip; hour 0
-  // starts at the week start time), and whether that hour touches priority time.
+  // starts at the week start time), and whether that hour touches office time.
   const H = 60 / SLOT;
   const coverage = DAYS.map((_, d) =>
     Array.from({ length: 24 }, (_, h) => {
@@ -716,7 +716,7 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { 
     if (work.length !== expectedDays) add(`${work.length} working days (expected ${expectedDays})`);
     if (priorityOnly) {
       const outside = work.filter((d) => !m.isPrio(d));
-      if (outside.length) add(`Works on ${outside.map((d) => names[d]).join(', ')}, which ${outside.length === 1 ? 'is not a priority day' : 'are not priority days'}`);
+      if (outside.length) add(`Works on ${outside.map((d) => names[d]).join(', ')}, which ${outside.length === 1 ? 'is not an office day' : 'are not office days'}`);
     }
     if ((!priorityOnly || prioDayCount === 7) && r.adjacent_off && off.length === 2 && off[1] - off[0] !== 1) {
       add(`Days off (${names[off[0]]}, ${names[off[1]]}) are not consecutive`);
@@ -729,7 +729,7 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { 
     }
     if (r.priority === 0) {
       const bad = work.filter((d) => m.isPrio(d) && m.overlapAt(d, m.rel(parseHM(r.days[d]))) < m.p0Need);
-      if (bad.length) add(`Priority 0 but mostly outside priority time on ${bad.map((d) => names[d]).join(', ')}`);
+      if (bad.length) add(`Priority 0 but mostly outside office time on ${bad.map((d) => names[d]).join(', ')}`);
     }
     let prevEndAt = lastEnd.get(r.id) ?? -Infinity;
     let prevLabel = 'last week';
@@ -747,7 +747,7 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { 
   const warnings = [];
   const capacity = activeCount * WORK_DAYS * team.shift_hours;
   const needed = 168 * m.min;
-  if (priorityOnly && !prioDayCount) warnings.push('This week has no priority days, so priority time only has nothing to cover. Check the team settings.');
+  if (priorityOnly && !prioDayCount) warnings.push('This week has no office days, so office time only has nothing to cover. Check the team settings.');
   if (!priorityOnly && capacity < needed) {
     warnings.push(
       `Not enough hours for 24/7 coverage: ${activeCount} employees × ${WORK_DAYS} × ${team.shift_hours}h = ${capacity}h, but the week needs ${needed}h. Add ${Math.ceil((needed - capacity) / (WORK_DAYS * team.shift_hours))} more employee(s).`,

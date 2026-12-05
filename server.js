@@ -257,7 +257,7 @@ function weekPrefs(teamId, week) {
     rows.map((p) => [p.employee_id, { pref: p.start_from ? { from: p.start_from, to: p.start_to } : null, adjacent_off: p.adjacent_off }]),
   );
 }
-// This week's coverage mode: '247' or 'priority' (everyone in priority time on priority days, no 24/7).
+// This week's coverage mode: '247' or 'priority' (everyone in office time on office days, no 24/7).
 // A week set on the dashboard wins; otherwise the team's default coverage applies.
 const weekCoverage = (teamId, week) =>
   db.prepare('SELECT coverage FROM week_settings WHERE team_id = ? AND week_start = ?').get(teamId, week)?.coverage ??
@@ -780,14 +780,14 @@ route('PUT', '/api/teams/:id', (ctx) => {
   if (!['247', 'priority'].includes(defaultCoverage)) fail(400, 'Default coverage must be 247 or priority');
   const values = [
     name,
-    hm(b.priority_start ?? team.priority_start, 'Priority start'),
-    hm(b.priority_end ?? team.priority_end, 'Priority end'),
+    hm(b.priority_start ?? team.priority_start, 'Office time start'),
+    hm(b.priority_end ?? team.priority_end, 'Office time end'),
     hours,
     step,
     rest,
     int(b.min_per_slot ?? team.min_per_slot, 'Minimum staff', 1, 20),
     startDay,
-    int(b.priority_days ?? team.priority_days, 'Priority days', 0, 127),
+    int(b.priority_days ?? team.priority_days, 'Office days', 0, 127),
     startTime,
     defaultCoverage,
   ];
@@ -955,7 +955,7 @@ route('PUT', '/api/schedule/cell', (ctx) => {
   return schedulePayload(team, week, ctx.user);
 });
 
-// This week's coverage: '247' or 'priority' (everyone works in priority time; no 24/7 requirement).
+// This week's coverage: '247' or 'priority' (everyone works in office time; no 24/7 requirement).
 route('PUT', '/api/schedule/coverage', (ctx) => {
   const b = ctx.body;
   const team = loadTeam(b.team);

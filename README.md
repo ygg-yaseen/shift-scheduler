@@ -16,19 +16,19 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
   Shifts that cross midnight count toward the next day, and last week's final-night shifts carry into the new week.
 - **24/7 coverage**: every 15 minutes of the week must have at least *Minimum staff* on duty. This is possible
   whenever employees × 5 × 9h ≥ 168h × minimum staff (e.g. 4 people for 1 person on duty at all times).
-- **Coverage**: **24/7** or **Priority time only** (priority time on priority days only, e.g. office hours Mon–Fri).
+- **Coverage**: **24/7** or **Office time only** (office time on office days only, e.g. office hours Mon–Fri).
   Each team has a default in Configuration; a single week can be switched in the dashboard toolbar (team leads and
-  super admins). In a priority-time-only week, everyone works on the priority days only (5 shifts, or fewer when
-  there are fewer priority days; with more than 5, the extra days off are spread evenly) and the other days are off.
-  Each shift starts exactly when priority time starts (even if that's off the start-time step, e.g. 10:30 with
-  hourly starts), or start times are staggered when priority time is longer than a shift. Nights and non-priority
+  super admins). In an office-time-only week, everyone works on the office days only (5 shifts, or fewer when
+  there are fewer office days; with more than 5, the extra days off are spread evenly) and the other days are off.
+  Each shift starts exactly when office time starts (even if that's off the start-time step, e.g. 10:30 with
+  hourly starts), or start times are staggered when office time is longer than a shift. Nights and non-office
   days aren't staffed and aren't flagged. Manual changes and weekly preferences are kept. After switching,
   regenerate the week (the dashboard offers to).
 - **Minimum rest** between an employee's shifts (default 11h, per team).
-- **Priority time** (per team, e.g. 10:00–19:00). **Priority 0** employees get shifts where more than half falls
-  inside priority time whenever 24/7 coverage allows it (coverage wins in very small teams; the dashboard flags it).
-  Priority 1–9 aren't required to; lower numbers are preferred for priority time.
-- **Priority days** (per team, default every day). Priority time only applies on the chosen weekdays, e.g. Mon–Fri;
+- **Office time** (per team, e.g. 10:00–19:00). **Priority 0** employees get shifts where more than half falls
+  inside office time whenever 24/7 coverage allows it (coverage wins in very small teams; the dashboard flags it).
+  Priority 1–9 aren't required to; lower numbers are preferred for office time.
+- **Office days** (per team, default every day). Office time only applies on the chosen weekdays, e.g. Mon–Fri;
   on other days priority-0 employees can work any shift. An overnight window (e.g. 22:00–06:00) belongs to the day it starts on.
 - **Week start day** (per team, default Monday): e.g. Sunday gives Sun–Sat weeks. Changing it clears unlocked
   drafts for this and future weeks (locked ones must be unlocked first); past weeks keep their original layout.
