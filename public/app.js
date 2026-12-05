@@ -678,8 +678,8 @@ async function renderDashboard(seq) {
       ${statusPill}
       ${
         canManage && !locked && !data.past
-          ? `<label class="field-inline coverage-pick" title="24/7: round-the-clock coverage. Priority time only: everyone works during priority time (${team.priority_start}–${team.priority_end}) and nights/other times aren't staffed.">Coverage
-              <select id="coverage"><option value="247" ${priorityOnly ? '' : 'selected'}>24/7</option><option value="priority" ${priorityOnly ? 'selected' : ''}>Priority time only</option></select></label>`
+          ? `<label class="field-inline coverage-pick" title="24/7: round-the-clock coverage. Priority time only: everyone works during priority time (${team.priority_start}–${team.priority_end}) on priority days (${prioDaysLabel(team)}); other days and nights aren't staffed.">Coverage
+              <select id="coverage">${[['247', '24/7'], ['priority', 'Priority time only']].map(([v, l]) => `<option value="${v}" ${data.coverage === v ? 'selected' : ''}>${l}${team.default_coverage === v ? ' (team default)' : ''}</option>`).join('')}</select></label>`
           : priorityOnly
             ? `<span class="pill" title="Everyone works during priority time; no 24/7 coverage this week">Priority time only</span>`
             : ''
@@ -904,6 +904,12 @@ async function renderConfig(seq) {
             <small>Changing it clears unlocked drafts for this and future weeks</small></label>
           <label>Week starts at<input type="time" step="900" name="week_start_time" value="${team.week_start_time}" required>
             <small>Each day runs from this time to the same time the next day</small></label>
+          <label>Coverage
+            <select name="default_coverage">
+              <option value="247" ${team.default_coverage === 'priority' ? '' : 'selected'}>24/7, every day</option>
+              <option value="priority" ${team.default_coverage === 'priority' ? 'selected' : ''}>Priority time on priority days only</option>
+            </select>
+            <small>Default for every week. Single weeks can be changed on the Dashboard.</small></label>
           <label>Minimum staff on duty<input type="number" name="min_per_slot" min="1" max="20" value="${team.min_per_slot}" required><small>At every hour, 24/7</small></label>
           <div class="form-actions"><button class="primary">Save settings</button></div>
         </form>
@@ -1004,8 +1010,16 @@ async function renderConfig(seq) {
         min_per_slot: Number(f.min_per_slot),
         week_start_day: Number(f.week_start_day),
         week_start_time: f.week_start_time,
+        default_coverage: f.default_coverage,
       });
-      toast(res.removedDrafts ? `Settings saved · ${res.removedDrafts} draft week(s) removed` : 'Settings saved');
+      const coverageChanged = f.default_coverage !== team.default_coverage;
+      toast(
+        res.removedDrafts
+          ? `Settings saved · ${res.removedDrafts} draft week(s) removed`
+          : coverageChanged
+            ? 'Settings saved · regenerate weeks already generated to apply the new coverage'
+            : 'Settings saved',
+      );
     });
   });
 

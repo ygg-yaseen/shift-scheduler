@@ -572,8 +572,13 @@ export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {},
   if (!prioDays.length) throw new Error('Priority time only needs priority time and at least one priority day in this week. Check the team settings.');
   const target = Math.min(WORK_DAYS, prioDays.length);
 
+  const ps = parseHM(team.priority_start);
+  const pe = parseHM(team.priority_end);
   const clockStarts = [];
   for (let s = 0; s < DAY_MIN; s += m.step) clockStarts.push(s);
+  // Shifts may start exactly when priority time starts (and end exactly when it ends), even if that
+  // is off the start-time step, e.g. 10:30 with hourly starts; otherwise the first half hour is empty.
+  for (const extra of [ps, (((pe - m.lenMin) % DAY_MIN) + DAY_MIN) % DAY_MIN]) if (!clockStarts.includes(extra)) clockStarts.push(extra);
   // Start times (wall clock) giving the most priority time on day d, earliest first.
   const bestStarts = (d) => {
     let best = -1;
@@ -587,7 +592,6 @@ export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {},
     }
     return list.sort((a, b) => m.rel(a) - m.rel(b));
   };
-  const ps = parseHM(team.priority_start);
   const covered = m.lenMin >= m.windowLen * SLOT; // one shift covers the whole priority window
 
   const load = new Int32Array(7); // people working each day so far

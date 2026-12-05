@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS teams (
   min_per_slot      INTEGER NOT NULL DEFAULT 1,
   week_start_day    INTEGER NOT NULL DEFAULT 1,   -- 0 = Sunday, 1 = Monday ... 6 = Saturday
   week_start_time   TEXT NOT NULL DEFAULT '00:00', -- the week and each of its days start at this time
+  default_coverage  TEXT NOT NULL DEFAULT '247',   -- '247' or 'priority'; weeks can override it (week_settings)
   -- The single employee allowed to configure this team.
   admin_employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL
 );
@@ -168,6 +169,7 @@ const teamCols = new Set(db.prepare('PRAGMA table_info(teams)').all().map((c) =>
 if (!teamCols.has('start_step')) db.exec('ALTER TABLE teams ADD COLUMN start_step INTEGER NOT NULL DEFAULT 60');
 if (!teamCols.has('week_start_day')) db.exec('ALTER TABLE teams ADD COLUMN week_start_day INTEGER NOT NULL DEFAULT 1');
 if (!teamCols.has('priority_days')) db.exec('ALTER TABLE teams ADD COLUMN priority_days INTEGER NOT NULL DEFAULT 127');
+if (!teamCols.has('default_coverage')) db.exec("ALTER TABLE teams ADD COLUMN default_coverage TEXT NOT NULL DEFAULT '247'");
 if (!teamCols.has('week_start_time')) db.exec("ALTER TABLE teams ADD COLUMN week_start_time TEXT NOT NULL DEFAULT '00:00'");
 const scheduleCols = new Set(db.prepare('PRAGMA table_info(schedules)').all().map((c) => c.name));
 if (!scheduleCols.has('start_time')) db.exec("ALTER TABLE schedules ADD COLUMN start_time TEXT NOT NULL DEFAULT '00:00'");

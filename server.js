@@ -206,6 +206,7 @@ const publicTeam = (t) => ({
   min_per_slot: t.min_per_slot,
   week_start_day: t.week_start_day,
   week_start_time: t.week_start_time,
+  default_coverage: t.default_coverage,
 });
 
 // A saved week keeps the start time it was created with, even if the team setting changes later.
@@ -256,9 +257,12 @@ function weekPrefs(teamId, week) {
     rows.map((p) => [p.employee_id, { pref: p.start_from ? { from: p.start_from, to: p.start_to } : null, adjacent_off: p.adjacent_off }]),
   );
 }
-// This week's coverage mode: '247' (default) or 'priority' (everyone in priority time, no 24/7).
+// This week's coverage mode: '247' or 'priority' (everyone in priority time on priority days, no 24/7).
+// A week set on the dashboard wins; otherwise the team's default coverage applies.
 const weekCoverage = (teamId, week) =>
-  db.prepare('SELECT coverage FROM week_settings WHERE team_id = ? AND week_start = ?').get(teamId, week)?.coverage ?? '247';
+  db.prepare('SELECT coverage FROM week_settings WHERE team_id = ? AND week_start = ?').get(teamId, week)?.coverage ??
+  db.prepare('SELECT default_coverage FROM teams WHERE id = ?').get(teamId)?.default_coverage ??
+  '247';
 
 const weekSettings = (prefs, empId) => prefs.get(empId) ?? { pref: null, adjacent_off: 1 };
 const prefMinutes = (p) => p && { from: parseHM(p.from), to: parseHM(p.to) };
@@ -772,6 +776,8 @@ route('PUT', '/api/teams/:id', (ctx) => {
   if (!(rest >= 0 && rest <= 24 - hours) || (rest * 4) % 1) fail(400, `Minimum rest must be 0-${24 - hours} hours in 15-minute steps`);
   const startDay = int(b.week_start_day ?? team.week_start_day, 'Week start day', 0, 6);
   const startTime = hm(b.week_start_time ?? team.week_start_time, 'Week start time');
+  const defaultCoverage = b.default_coverage ?? team.default_coverage;
+  if (!['247', 'priority'].includes(defaultCoverage)) fail(400, 'Default coverage must be 247 or priority');
   const values = [
     name,
     hm(b.priority_start ?? team.priority_start, 'Priority start'),
@@ -783,6 +789,7 @@ route('PUT', '/api/teams/:id', (ctx) => {
     startDay,
     int(b.priority_days ?? team.priority_days, 'Priority days', 0, 127),
     startTime,
+    defaultCoverage,
   ];
   let removedDrafts = 0;
   tx(() => {
@@ -805,7 +812,7 @@ route('PUT', '/api/teams/:id', (ctx) => {
       removedDrafts = upcoming.length;
     }
     db.prepare(
-      'UPDATE teams SET name = ?, priority_start = ?, priority_end = ?, shift_hours = ?, start_step = ?, min_rest_hours = ?, min_per_slot = ?, week_start_day = ?, priority_days = ?, week_start_time = ? WHERE id = ?',
+      'UPDATE teams SET name = ?, priority_start = ?, priority_end = ?, shift_hours = ?, start_step = ?, min_rest_hours = ?, min_per_slot = ?, week_start_day = ?, priority_days = ?, week_start_time = ?, default_coverage = ? WHERE id = ?',
     ).run(...values, team.id);
   });
   return { ...publicTeam(loadTeam(team.id)), removedDrafts };
@@ -957,7 +964,8 @@ route('PUT', '/api/schedule/coverage', (ctx) => {
   assertUnlocked(getSchedule(team.id, week));
   if (isPastWeek(week)) fail(409, 'This week is over, so its coverage can’t be changed.');
   if (!['247', 'priority'].includes(b.coverage)) fail(400, 'Coverage must be 247 or priority');
-  if (b.coverage === '247') db.prepare('DELETE FROM week_settings WHERE team_id = ? AND week_start = ?').run(team.id, week);
+  // Matching the team default: drop the override so the week follows future default changes.
+  if (b.coverage === team.default_coverage) db.prepare('DELETE FROM week_settings WHERE team_id = ? AND week_start = ?').run(team.id, week);
   else db.prepare("INSERT INTO week_settings (team_id, week_start, coverage) VALUES (?, ?, ?) ON CONFLICT (team_id, week_start) DO UPDATE SET coverage = excluded.coverage").run(team.id, week, b.coverage);
   return schedulePayload(team, week, ctx.user);
 });
