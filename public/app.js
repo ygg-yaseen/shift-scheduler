@@ -20,7 +20,8 @@ function store(key, value) {
 }
 
 // stage: where a half-finished sign-in stands ('mfa' = code needed, 'enroll' = 2FA setup needed).
-const state = { me: null, stage: null, needsSetup: false, teamId: store('teamId'), week: null, cfgTeamId: null, backupCodes: null };
+// twoFactor: whether the server requires two-step verification (REQUIRE_2FA=1).
+const state = { me: null, stage: null, needsSetup: false, twoFactor: false, teamId: store('teamId'), week: null, cfgTeamId: null, backupCodes: null };
 const ROLE_LABEL = { super: 'Super admin', lead: 'Team lead', user: 'User' };
 const isManager = (me) => me && (me.role === 'super' || me.role === 'lead');
 
@@ -239,7 +240,7 @@ function renderSetup() {
   if (!state.needsSetup) return void (location.hash = '#/login');
   authCard(
     'Set up the scheduler',
-    'Create the first super admin account. Super admins manage all teams and invite everyone else. You’ll set up two-step verification next.',
+    `Create the first super admin account. Super admins manage all teams and invite everyone else.${state.twoFactor ? ' You’ll set up two-step verification next.' : ''}`,
     `<form id="auth-form" class="stack">
       <label>Your name<input name="name" required maxlength="80" autocomplete="name" autofocus></label>
       <label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="40"></label>
@@ -397,8 +398,8 @@ async function renderInvite(seq, token) {
   }
   const reset = info.kind === 'reset';
   const what = reset
-    ? `Choose a new password for <b>${esc(info.username)}</b>. You’ll then set up two-step verification again.`
-    : `Hi ${esc(info.name)}, you’ve been invited as <b>${ROLE_LABEL[info.role]}</b>${info.team_name ? ` of <b>${esc(info.team_name)}</b>` : ''}${info.employee_name ? ` (on the schedule as ${esc(info.employee_name)})` : ''}. Choose a username and password, then set up two-step verification.`;
+    ? `Choose a new password for <b>${esc(info.username)}</b>.${state.twoFactor ? ' You’ll then set up two-step verification again.' : ''}`
+    : `Hi ${esc(info.name)}, you’ve been invited as <b>${ROLE_LABEL[info.role]}</b>${info.team_name ? ` of <b>${esc(info.team_name)}</b>` : ''}${info.employee_name ? ` (on the schedule as ${esc(info.employee_name)})` : ''}. Choose a username and password${state.twoFactor ? ', then set up two-step verification' : ''}.`;
   authCard(
     reset ? 'Reset your sign-in' : 'Create your account',
     what,
@@ -994,7 +995,7 @@ async function renderConfig(seq) {
     tr.querySelector('[data-invite]')?.addEventListener('click', () =>
       act(async () => {
         const res = await api('POST', '/api/invites', { role: 'user', employee_id: Number(id) });
-        showLink(`Invite for ${esc(val('name').value)}`, 'Send this link to them. They’ll choose a username and password and set up two-step verification. As a user they can view all schedules and suggest changes to their own shifts.', res);
+        showLink(`Invite for ${esc(val('name').value)}`, `Send this link to them. They’ll choose a username and password${state.twoFactor ? ' and set up two-step verification' : ''}. As a user they can view all schedules and suggest changes to their own shifts.`, res);
       }),
     );
   });
@@ -1029,7 +1030,7 @@ async function renderUsers(seq) {
       <p class="muted small">
         <b>Users</b> can view every team’s schedule and suggest changes to their own shifts (link them to their employee record).
         ${isSuper ? '<b>Team leads</b> configure one team and approve suggestions (one lead per team). <b>Super admins</b> can do everything.' : 'Only a super admin can invite team leads or super admins.'}
-        Two-step verification is set up when they accept.
+        ${state.twoFactor ? 'Two-step verification is set up when they accept.' : ''}
       </p>
       <form id="invite-form" class="grid-form">
         ${isSuper ? `<label>Role<select name="role"><option value="user">User</option><option value="lead">Team lead</option><option value="super">Super admin</option></select></label>` : '<input type="hidden" name="role" value="user">'}
@@ -1062,7 +1063,7 @@ async function renderUsers(seq) {
     const twofa = u.has_2fa ? '<span class="pill small ok">On</span>' : '<span class="pill small warn">Not set up</span>';
     if (!isSuper) {
       return `<tr class="${u.active ? '' : 'inactive'}"><td><b>${esc(u.name)}</b><br><span class="muted small">${esc(u.username)}</span></td>
-        <td>${ROLE_LABEL[u.role]}</td><td>${u.employee_name ? esc(u.employee_name) : '<span class="muted">—</span>'}</td><td>${twofa}</td><td>${fmtWhen(u.last_login_at)}</td>
+        <td>${ROLE_LABEL[u.role]}</td><td>${u.employee_name ? esc(u.employee_name) : '<span class="muted">—</span>'}</td>${state.twoFactor ? `<td>${twofa}</td>` : ''}<td>${fmtWhen(u.last_login_at)}</td>
         <td class="right">${self ? '<span class="muted small">You</span>' : `<button class="ghost small" data-reset="${u.id}" data-name="${esc(u.name)}">Reset link</button>`}</td></tr>`;
     }
     return `<tr data-user="${u.id}" class="${u.active ? '' : 'inactive'}">
@@ -1070,7 +1071,7 @@ async function renderUsers(seq) {
       <td><select name="role" aria-label="Role">${['user', 'lead', 'super'].map((r) => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
         <select name="team_id" aria-label="Team they lead" ${u.role === 'lead' ? '' : 'hidden'}>${teamOptions(u.team_id)}</select></td>
       <td><select name="employee_id" aria-label="Employee on the schedule"><option value="">— None —</option>${empOptions(u.employee_id, true)}</select></td>
-      <td>${twofa}</td>
+      ${state.twoFactor ? `<td>${twofa}</td>` : ''}
       <td>${fmtWhen(u.last_login_at)}</td>
       <td class="right nowrap">
         <button class="small" data-save-user>Save</button>
@@ -1083,9 +1084,9 @@ async function renderUsers(seq) {
     <section class="card">
       <h2>Accounts <span class="muted">(${users.filter((u) => u.active).length} active)</span></h2>
       <div class="table-wrap"><table class="list users">
-        <thead><tr><th>Name</th><th>Role</th><th>Employee</th><th>2-step</th><th>Last sign-in</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Role</th><th>Employee</th>${state.twoFactor ? '<th>2-step</th>' : ''}<th>Last sign-in</th><th></th></tr></thead>
         <tbody>${users.map(userRowHtml).join('')}</tbody></table></div>
-      <p class="muted small">A <b>reset link</b> lets someone who lost their password or phone choose a new password and set up two-step verification again.</p>
+      <p class="muted small">A <b>reset link</b> lets someone who lost their password${state.twoFactor ? ' or phone choose a new password and set up two-step verification again' : ' choose a new one'}.</p>
     </section>`;
 
   $app.innerHTML = `
@@ -1125,7 +1126,7 @@ async function renderUsers(seq) {
   );
   $$('[data-reset]').forEach((b) =>
     b.addEventListener('click', () => {
-      if (!confirm(`Create a reset link for ${b.dataset.name}? When they use it they choose a new password and set up two-step verification again. Their current password keeps working until then.`)) return;
+      if (!confirm(`Create a reset link for ${b.dataset.name}? When they use it they choose a new password${state.twoFactor ? ' and set up two-step verification again' : ''}. Their current password keeps working until then.`)) return;
       act(async () => {
         const res = await api('POST', `/api/users/${b.dataset.reset}/reset`);
         showLink(`Reset link for ${esc(b.dataset.name)}`, 'Send this to them privately.', res);
@@ -1192,7 +1193,7 @@ async function renderAccount(seq) {
       </form>
       <p class="muted small">Changing your password signs you out on other devices.</p>
     </section>
-    <section class="card">
+    ${state.twoFactor ? `    <section class="card">
       <h2>Two-step verification <span class="pill small ok">On</span></h2>
       <p class="muted">Backup codes left: <b>${me.backup_codes_left}</b> of 10.${me.backup_codes_left <= 3 ? ' <span class="warn-text">Running low: make new ones.</span>' : ''}</p>
       ${codes ? backupCodesHtml(codes) : `<form id="codes-form" class="inline">
@@ -1200,7 +1201,7 @@ async function renderAccount(seq) {
         <button>Make new backup codes</button>
       </form>
       <p class="muted small">Enter a code from your authenticator app. New codes replace all old ones. To move to a new phone, ask an admin for a reset link.</p>`}
-    </section>`;
+    </section>` : ''}`;
   if (codes) wireBackupCodes(codes);
   $('#pw-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1224,6 +1225,7 @@ async function renderAccount(seq) {
   try {
     const [setup, me] = await Promise.all([api('GET', '/api/setup-status'), api('GET', '/api/me')]);
     state.needsSetup = setup.needsSetup;
+    state.twoFactor = !!setup.twoFactor;
     state.me = me.user;
     state.stage = me.user ? null : me.stage;
   } catch (e) {

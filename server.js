@@ -16,6 +16,9 @@ const SECURE_COOKIE = process.env.COOKIE_SECURE === '1';
 // Set TRUST_PROXY=1 when running behind a reverse proxy (nginx, Caddy, a load balancer) that sets
 // X-Forwarded-For; otherwise every visitor looks like the proxy and shares one sign-in limit.
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+// Two-step verification is off unless REQUIRE_2FA=1. While off, signing in needs only the password;
+// authenticator apps people already set up stay saved and are used again once it is turned back on.
+const REQUIRE_2FA = process.env.REQUIRE_2FA === '1';
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -334,7 +337,7 @@ const route = (method, pattern, handler) =>
 
 const superCount = () => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'super' AND active = 1").get().n;
 
-route('GET', '/api/setup-status', () => ({ needsSetup: superCount() === 0 }));
+route('GET', '/api/setup-status', () => ({ needsSetup: superCount() === 0, twoFactor: REQUIRE_2FA }));
 
 // First run: create the first super admin, who then has to set up 2FA.
 route('POST', '/api/setup', (ctx) => {
@@ -344,6 +347,7 @@ route('POST', '/api/setup', (ctx) => {
   const id = Number(
     db.prepare("INSERT INTO users (username, name, password_hash, role) VALUES (?, ?, ?, 'super')").run(u, str(b.name ?? u, 'Name'), hashPassword(password(b.password))).lastInsertRowid,
   );
+  if (!REQUIRE_2FA) return finishSignIn(ctx, id);
   startSession(ctx, id, 'enroll');
   return { next: 'enroll' };
 });
@@ -363,6 +367,7 @@ route('POST', '/api/login', (ctx) => {
     if (name) recordFailure(accountKey, LOGIN_WINDOW_MS);
     fail(401, 'Wrong username or password');
   }
+  if (!REQUIRE_2FA) return finishSignIn(ctx, u.id);
   const next = u.totp_secret ? 'mfa' : 'enroll';
   startSession(ctx, u.id, next);
   return { next };
@@ -383,7 +388,10 @@ function countAttempt(session) {
   }
 }
 
+const require2faOn = () => REQUIRE_2FA || fail(400, 'Two-step verification is turned off');
+
 route('POST', '/api/login/verify', (ctx) => {
+  require2faOn();
   const session = requireStage(ctx, 'mfa');
   const u = session.row;
   const step = verifyTotp(u.totp_secret, ctx.body.code, u.totp_last_step);
@@ -402,6 +410,7 @@ route('POST', '/api/login/verify', (ctx) => {
 
 // 2FA setup: a new secret is kept as "pending" until a code from the app confirms it.
 route('GET', '/api/2fa/setup', (ctx) => {
+  require2faOn();
   const session = requireStage(ctx, 'enroll');
   let secret = session.row.totp_pending;
   if (!secret) {
@@ -420,6 +429,7 @@ function issueBackupCodes(userId) {
 }
 
 route('POST', '/api/2fa/enable', (ctx) => {
+  require2faOn();
   const session = requireStage(ctx, 'enroll');
   const u = session.row;
   const step = verifyTotp(u.totp_pending, ctx.body.code);
@@ -438,7 +448,7 @@ route('POST', '/api/2fa/enable', (ctx) => {
 route('POST', '/api/logout', (ctx) => endSession(ctx));
 
 route('GET', '/api/me', (ctx) => {
-  if (!ctx.user) return { user: null, stage: ctx.session?.stage ?? null };
+  if (!ctx.user) return { user: null, stage: REQUIRE_2FA ? ctx.session?.stage ?? null : null };
   const left = db.prepare('SELECT COUNT(*) AS n FROM backup_codes WHERE user_id = ? AND used_at IS NULL').get(ctx.user.id).n;
   return { user: { ...ctx.user, backup_codes_left: left } };
 });
@@ -453,6 +463,7 @@ route('PUT', '/api/me/password', (ctx) => {
 
 // New backup codes replace the old ones; needs a current authenticator code.
 route('POST', '/api/me/backup-codes', (ctx) => {
+  require2faOn();
   const u = requireUser(ctx);
   rateLimit(`backup:${u.id}`, 5, 15 * 60_000, 'Too many attempts. Try again in a few minutes.');
   const row = db.prepare('SELECT totp_secret, totp_last_step FROM users WHERE id = ?').get(u.id);
@@ -569,6 +580,7 @@ route('POST', '/api/invite/:token', (ctx) => {
         .run(username(ctx.body.username), t.name, pw, t.role, t.team_id, t.employee_id).lastInsertRowid,
     );
   });
+  if (!REQUIRE_2FA) return finishSignIn(ctx, userId);
   startSession(ctx, userId, 'enroll');
   return { next: 'enroll' };
 });

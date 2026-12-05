@@ -7,7 +7,7 @@ npm start            # http://localhost:3000
 npm run seed         # optional: demo "Support" team with 9 employees
 ```
 
-On first visit you create the first **super admin** and set up two-step verification. Everything,
+On first visit you create the first **super admin**. Everything,
 including the dashboard, requires signing in. Accounts are **invite-only**.
 
 ## Rules
@@ -48,19 +48,21 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
 | Super admin | Everything: all teams, all accounts and roles |
 
 - **Invites**: on *Users* (or *Invite* next to an employee in Configuration), create a one-time link (valid 7 days)
-  and send it privately. The invitee picks a username and password, then sets up 2FA. Link a user to their
+  and send it privately. The invitee picks a username and password (and sets up 2FA when it's on). Link a user to their
   employee record so they can suggest changes for themselves.
-- **Two-step verification is mandatory**: authenticator-app codes (TOTP: Google/Microsoft Authenticator, 1Password…)
-  plus 10 one-time backup codes. Five wrong codes end the sign-in attempt.
+- **Two-step verification** is **off** by default: signing in needs only the password. Start the server with
+  `REQUIRE_2FA=1` to make it mandatory for everyone: authenticator-app codes (TOTP: Google/Microsoft Authenticator,
+  1Password…) plus 10 one-time backup codes; five wrong codes end the sign-in attempt. Authenticators people set up
+  earlier stay saved while it is off and work again when it is turned back on.
 - **Lost password or phone**: a super admin (or the team lead, for their users) creates a **reset link** (valid 24h).
-  It sets a new password and requires setting up 2FA again; existing sessions are signed out.
+  It sets a new password (and, with 2FA on, requires setting it up again); existing sessions are signed out.
 - **Suggestions**: a user picks a new time (or Off) in their own row. The lead sees *Suggested changes* on the
   dashboard; approving applies it as a manual change (kept on regenerate). Locked weeks take no suggestions.
 - **Upgrading** from the earlier version: the old super admin and team admin logins keep working (team admins become
-  team leads) and are asked to set up 2FA at their next sign-in.
+  team leads).
 
 ## Config
 `PORT` (default 3000), `DB_PATH` (default `data/shifts.db`), `COOKIE_SECURE=1` when served over HTTPS (recommended:
-put it behind HTTPS before inviting people), `TOTP_ISSUER` (name shown in authenticator apps, default "Shift Scheduler").
+put it behind HTTPS before inviting people), `REQUIRE_2FA=1` to require two-step verification, `TOTP_ISSUER` (name shown in authenticator apps, default "Shift Scheduler").
 `TRUST_PROXY=1` when running behind a reverse proxy that sets `X-Forwarded-For`, so sign-in limits apply per visitor
 rather than to everyone at once. Sign-in is blocked for 15 minutes after 10 wrong passwords for one username or 20 from one address.

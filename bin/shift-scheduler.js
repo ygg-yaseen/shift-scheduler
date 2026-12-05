@@ -33,6 +33,7 @@ Settings (environment variables):
   DB_PATH         SQLite database file
   COOKIE_SECURE   Set to 1 when served over HTTPS
   TRUST_PROXY     Set to 1 behind a reverse proxy that sets X-Forwarded-For
+  REQUIRE_2FA     Set to 1 to require two-step verification (off by default)
   TOTP_ISSUER     Name shown in authenticator apps`);
     break;
   default:
