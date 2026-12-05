@@ -7,19 +7,6 @@ npm start            # http://localhost:3000
 npm run seed         # optional: demo "Support" team with 9 employees
 ```
 
-### Homebrew (macOS)
-
-```bash
-brew tap ygg-yaseen/tap git@github.com:ygg-yaseen/homebrew-tap.git   # needs access to both private repos
-brew trust --formula ygg-yaseen/tap/shift-scheduler                  # one-time: allow this third-party formula
-brew install shift-scheduler
-brew services start shift-scheduler   # runs in the background, starts at login: http://localhost:3000
-# or run it in the foreground:  shift-scheduler
-```
-
-The Homebrew install keeps its database in `$(brew --prefix)/var/shift-scheduler/shifts.db`, which upgrades and
-uninstalls leave alone. `shift-scheduler help` lists the commands and settings. Upgrade with `brew upgrade shift-scheduler`.
-
 On first visit you create the first **super admin** and set up two-step verification. Everything,
 including the dashboard, requires signing in. Accounts are **invite-only**.
 
