@@ -556,12 +556,100 @@ export function generate(team, employees, prevRows = [], { pinned = {}, prefs = 
 }
 
 /**
+ * "Priority time only" weeks: no 24/7 requirement. Everyone works on priority days, with each shift
+ * placed to cover as much priority time as possible.
+ * - Shifts per person: 5, or fewer if the week has fewer priority days (days off = the other days).
+ *   With more than 5 priority days, the extra days off are spread so each day is staffed evenly.
+ * - Start time: when the shift is at least as long as priority time, it starts when priority time
+ *   starts. When priority time is longer, start times are staggered across it so it stays covered.
+ * - Pinned cells and weekly start-time preferences are respected where possible.
+ * Throws if the team has no priority time or no priority day falls in this week.
+ */
+export function generatePriorityOnly(team, employees, { pinned = {}, prefs = {}, firstWeekday = 1 } = {}) {
+  if (!employees.length) return {};
+  const m = teamModel(team, firstWeekday);
+  const prioDays = [0, 1, 2, 3, 4, 5, 6].filter(m.isPrio);
+  if (!prioDays.length) throw new Error('Priority time only needs priority time and at least one priority day in this week. Check the team settings.');
+  const target = Math.min(WORK_DAYS, prioDays.length);
+
+  const clockStarts = [];
+  for (let s = 0; s < DAY_MIN; s += m.step) clockStarts.push(s);
+  // Start times (wall clock) giving the most priority time on day d, earliest first.
+  const bestStarts = (d) => {
+    let best = -1;
+    let list = [];
+    for (const c of clockStarts) {
+      const o = m.overlapAt(d, m.rel(c));
+      if (o > best) {
+        best = o;
+        list = [c];
+      } else if (o === best) list.push(c);
+    }
+    return list.sort((a, b) => m.rel(a) - m.rel(b));
+  };
+  const ps = parseHM(team.priority_start);
+  const covered = m.lenMin >= m.windowLen * SLOT; // one shift covers the whole priority window
+
+  const load = new Int32Array(7); // people working each day so far
+  const order = employees.map((e, i) => ({ e, i })).sort((a, b) => a.e.priority - b.e.priority || a.i - b.i);
+  const result = {};
+  order.forEach(({ e }, k) => {
+    const pin = pinned[e.id] ?? [];
+    const row = Array(7).fill(null);
+    let working = 0;
+    for (let d = 0; d < 7; d++) {
+      if (pin[d] === undefined || pin[d] === null) continue;
+      row[d] = pin[d];
+      working++;
+    }
+    // Working days: priority days not pinned, least-staffed first. With adjacent days off wanted and
+    // two of them to place among priority days (all 7 are priority), keep the pair together.
+    const free = prioDays.filter((d) => pin[d] === undefined && row[d] === null);
+    const need = Math.max(0, target - working);
+    let chosen;
+    const offAmong = free.length - need;
+    if (e.adjacent_off && offAmong === 2 && prioDays.length === 7) {
+      let bestPair = null;
+      for (let d = 0; d < 6; d++) {
+        if (!free.includes(d) || !free.includes(d + 1)) continue;
+        const v = -(load[d] + load[d + 1]); // take the busiest pair off
+        if (!bestPair || v < bestPair.v) bestPair = { d, v };
+      }
+      chosen = bestPair ? free.filter((d) => d !== bestPair.d && d !== bestPair.d + 1) : null;
+    }
+    // Ties go to a different day for each person, so the days off rotate.
+    const rot = (d) => (d - (k % 7) + 7) % 7;
+    chosen ??= [...free].sort((a, b) => load[a] - load[b] || rot(b) - rot(a)).slice(0, need);
+    // Start time for this person: the same each day when possible.
+    for (const d of chosen.sort((a, b) => a - b)) {
+      let cands = bestStarts(d);
+      const pref = prefs[e.id];
+      const inPref = cands.filter((c) => inStartWindow(c, pref));
+      if (inPref.length) cands = inPref;
+      let start;
+      if (covered && cands.includes(ps)) start = ps;
+      else if (covered) start = cands[cands.length - 1];
+      else start = cands[Math.round((employees.length > 1 ? k / (employees.length - 1) : 0) * (cands.length - 1))];
+      row[d] = fmtHM(start);
+      load[d]++;
+    }
+    result[e.id] = row;
+  });
+  return result;
+}
+
+/**
  * @param rows      [{ id, name, priority, adjacent_off, days: (string|null)[7], pref?: { from, to } }]
  * @param prevRows  previous week's [{ id, days, offset }] for carry-over coverage and rest checks
  * @param names     day names for this week, starting with its first day
  */
-export function analyze(team, rows, activeCount, prevRows = [], names = DAYS) {
+export function analyze(team, rows, activeCount, prevRows = [], names = DAYS, { coverage: coverageMode = '247' } = {}) {
   const m = teamModel(team, Math.max(0, WEEKDAY_NAMES.indexOf(names[0])));
+  // In "priority time only" weeks only priority time must be staffed; elsewhere 24/7.
+  const priorityOnly = coverageMode === 'priority';
+  const required = (x) => !priorityOnly || m.window[x] === 1;
+  const prioDayCount = [0, 1, 2, 3, 4, 5, 6].filter(m.isPrio).length;
+  const expectedDays = priorityOnly ? Math.min(WORK_DAYS, prioDayCount) : WORK_DAYS;
   const { base, lastEnd } = carryIn(m, prevRows);
   const count = Int32Array.from(base);
   for (const r of rows) {
@@ -598,7 +686,7 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS) {
   };
   for (let x = 0; x <= WEEK; x++) {
     if (from >= 0 && (x + T) % PER_DAY === 0) close(x); // midnight
-    const low = x < WEEK && count[x] < m.min;
+    const low = x < WEEK && required(x) && count[x] < m.min;
     if (low) {
       uncoveredSlots++;
       if (from < 0) from = x;
@@ -621,8 +709,12 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS) {
     const work = [];
     const off = [];
     r.days.forEach((label, d) => (label ? work : off).push(d));
-    if (work.length !== WORK_DAYS) add(`${work.length} working days (expected ${WORK_DAYS})`);
-    if (r.adjacent_off && off.length === 2 && off[1] - off[0] !== 1) {
+    if (work.length !== expectedDays) add(`${work.length} working days (expected ${expectedDays})`);
+    if (priorityOnly) {
+      const outside = work.filter((d) => !m.isPrio(d));
+      if (outside.length) add(`Works on ${outside.map((d) => names[d]).join(', ')}, which ${outside.length === 1 ? 'is not a priority day' : 'are not priority days'}`);
+    }
+    if ((!priorityOnly || prioDayCount === 7) && r.adjacent_off && off.length === 2 && off[1] - off[0] !== 1) {
       add(`Days off (${names[off[0]]}, ${names[off[1]]}) are not consecutive`);
     }
     if (r.pref) {
@@ -651,13 +743,15 @@ export function analyze(team, rows, activeCount, prevRows = [], names = DAYS) {
   const warnings = [];
   const capacity = activeCount * WORK_DAYS * team.shift_hours;
   const needed = 168 * m.min;
-  if (capacity < needed) {
+  if (priorityOnly && !prioDayCount) warnings.push('This week has no priority days, so priority time only has nothing to cover. Check the team settings.');
+  if (!priorityOnly && capacity < needed) {
     warnings.push(
       `Not enough hours for 24/7 coverage: ${activeCount} employees × ${WORK_DAYS} × ${team.shift_hours}h = ${capacity}h, but the week needs ${needed}h. Add ${Math.ceil((needed - capacity) / (WORK_DAYS * team.shift_hours))} more employee(s).`,
     );
   }
 
   return {
+    mode: priorityOnly ? 'priority' : '247',
     coverage,
     priorityHours,
     gaps,

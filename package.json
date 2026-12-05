@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "seed": "node seed.js"
+    "seed": "node seed.js",
+    "reset-password": "node bin/shift-scheduler.js reset-password"
   },
   "bin": {
     "shift-scheduler": "bin/shift-scheduler.js"

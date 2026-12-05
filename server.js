@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, tx } from './db.js';
 import { hashPassword, verifyPassword, sha256, newToken, newTotpSecret, verifyTotp, otpauthUri, newBackupCodes, normalizeBackupCode } from './auth.js';
-import { generate, analyze, parseHM, weekStartOf, weekdayOf, dayNamesFrom, daysBetween, addDaysISO } from './scheduler.js';
+import { generate, generatePriorityOnly, analyze, parseHM, weekStartOf, weekdayOf, dayNamesFrom, daysBetween, addDaysISO } from './scheduler.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -16,9 +16,9 @@ const SECURE_COOKIE = process.env.COOKIE_SECURE === '1';
 // Set TRUST_PROXY=1 when running behind a reverse proxy (nginx, Caddy, a load balancer) that sets
 // X-Forwarded-For; otherwise every visitor looks like the proxy and shares one sign-in limit.
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-// Two-step verification is off unless REQUIRE_2FA=1. While off, signing in needs only the password;
-// authenticator apps people already set up stay saved and are used again once it is turned back on.
-const REQUIRE_2FA = process.env.REQUIRE_2FA === '1';
+// Two-step verification: a super admin can require it for everyone (Users page). REQUIRE_2FA=1 forces
+// it on regardless. When it isn't required, anyone may still turn it on for their own account.
+const FORCE_2FA = process.env.REQUIRE_2FA === '1';
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -94,6 +94,11 @@ function publicUser(u) {
     employee_team_id: emp?.team_id ?? null,
   };
 }
+
+const getSetting = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? null;
+const setSetting = (key, value) =>
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+const twoFactorRequired = () => FORCE_2FA || getSetting('require_2fa') === '1';
 
 const revokeSessions = (userId, exceptHash = null) =>
   db.prepare('DELETE FROM auth_sessions WHERE user_id = ? AND token_hash IS NOT ?').run(userId, exceptHash);
@@ -251,6 +256,10 @@ function weekPrefs(teamId, week) {
     rows.map((p) => [p.employee_id, { pref: p.start_from ? { from: p.start_from, to: p.start_to } : null, adjacent_off: p.adjacent_off }]),
   );
 }
+// This week's coverage mode: '247' (default) or 'priority' (everyone in priority time, no 24/7).
+const weekCoverage = (teamId, week) =>
+  db.prepare('SELECT coverage FROM week_settings WHERE team_id = ? AND week_start = ?').get(teamId, week)?.coverage ?? '247';
+
 const weekSettings = (prefs, empId) => prefs.get(empId) ?? { pref: null, adjacent_off: 1 };
 const prefMinutes = (p) => p && { from: parseHM(p.from), to: parseHM(p.to) };
 
@@ -290,7 +299,9 @@ function schedulePayload(team, week, user) {
   const activeCount = list.filter((r) => r.active).length;
   const dayNames = dayNamesFrom(week);
   const wt = weekTeam(team, sched);
+  const coverage = weekCoverage(team.id, week);
   return {
+    coverage,
     team: publicTeam(team),
     week,
     dayNames,
@@ -299,7 +310,7 @@ function schedulePayload(team, week, user) {
     schedule: sched && { locked: !!sched.locked, locked_by: sched.locked_by, locked_at: sched.locked_at, generated_at: sched.generated_at },
     rows: list,
     pinnedCount: list.reduce((n, r) => n + r.pinned.filter(Boolean).length, 0),
-    analysis: sched ? analyze(wt, list.filter((r) => r.scheduled).map((r) => ({ ...r, pref: prefMinutes(r.pref) })), activeCount, previousWeekRows(team.id, week), dayNames) : null,
+    analysis: sched ? analyze(wt, list.filter((r) => r.scheduled).map((r) => ({ ...r, pref: prefMinutes(r.pref) })), activeCount, previousWeekRows(team.id, week), dayNames, { coverage }) : null,
     canManage: canManage(user, team.id),
     // Users suggest changes to their own row; leads and super admins review them.
     myEmployeeId: user.employee_id && list.some((r) => r.id === user.employee_id && r.active) ? user.employee_id : null,
@@ -337,7 +348,7 @@ const route = (method, pattern, handler) =>
 
 const superCount = () => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'super' AND active = 1").get().n;
 
-route('GET', '/api/setup-status', () => ({ needsSetup: superCount() === 0, twoFactor: REQUIRE_2FA }));
+route('GET', '/api/setup-status', () => ({ needsSetup: superCount() === 0, twoFactor: twoFactorRequired(), twoFactorForced: FORCE_2FA }));
 
 // First run: create the first super admin, who then has to set up 2FA.
 route('POST', '/api/setup', (ctx) => {
@@ -347,7 +358,7 @@ route('POST', '/api/setup', (ctx) => {
   const id = Number(
     db.prepare("INSERT INTO users (username, name, password_hash, role) VALUES (?, ?, ?, 'super')").run(u, str(b.name ?? u, 'Name'), hashPassword(password(b.password))).lastInsertRowid,
   );
-  if (!REQUIRE_2FA) return finishSignIn(ctx, id);
+  if (!twoFactorRequired()) return finishSignIn(ctx, id);
   startSession(ctx, id, 'enroll');
   return { next: 'enroll' };
 });
@@ -367,8 +378,9 @@ route('POST', '/api/login', (ctx) => {
     if (name) recordFailure(accountKey, LOGIN_WINDOW_MS);
     fail(401, 'Wrong username or password');
   }
-  if (!REQUIRE_2FA) return finishSignIn(ctx, u.id);
-  const next = u.totp_secret ? 'mfa' : 'enroll';
+  // Accounts with 2FA set up always need their code. Others only set it up when it's required.
+  const next = u.totp_secret ? 'mfa' : twoFactorRequired() ? 'enroll' : null;
+  if (!next) return finishSignIn(ctx, u.id);
   startSession(ctx, u.id, next);
   return { next };
 });
@@ -388,10 +400,7 @@ function countAttempt(session) {
   }
 }
 
-const require2faOn = () => REQUIRE_2FA || fail(400, 'Two-step verification is turned off');
-
 route('POST', '/api/login/verify', (ctx) => {
-  require2faOn();
   const session = requireStage(ctx, 'mfa');
   const u = session.row;
   const step = verifyTotp(u.totp_secret, ctx.body.code, u.totp_last_step);
@@ -408,16 +417,24 @@ route('POST', '/api/login/verify', (ctx) => {
   fail(400, 'That code is not valid. Check your authenticator app and try again.');
 });
 
-// 2FA setup: a new secret is kept as "pending" until a code from the app confirms it.
+// 2FA setup: a new secret is kept as "pending" until a code from the app confirms it. Works during
+// sign-in (when 2FA is required) and from the Account page for someone signed in without it.
+function enrollTarget(ctx) {
+  if (ctx.session?.stage === 'enroll') return { u: ctx.session.row, pending: true };
+  const me = requireUser(ctx);
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(me.id);
+  if (u.totp_secret) fail(400, 'Two-step verification is already on for your account');
+  return { u, pending: false };
+}
+
 route('GET', '/api/2fa/setup', (ctx) => {
-  require2faOn();
-  const session = requireStage(ctx, 'enroll');
-  let secret = session.row.totp_pending;
+  const { u } = enrollTarget(ctx);
+  let secret = u.totp_pending;
   if (!secret) {
     secret = newTotpSecret();
-    db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, session.row.id);
+    db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, u.id);
   }
-  return { secret, uri: otpauthUri(ISSUER, session.row.username, secret), username: session.row.username };
+  return { secret, uri: otpauthUri(ISSUER, u.username, secret), username: u.username, required: twoFactorRequired() };
 });
 
 function issueBackupCodes(userId) {
@@ -429,28 +446,58 @@ function issueBackupCodes(userId) {
 }
 
 route('POST', '/api/2fa/enable', (ctx) => {
-  require2faOn();
-  const session = requireStage(ctx, 'enroll');
-  const u = session.row;
+  const { u, pending } = enrollTarget(ctx);
+  if (!pending) limited(`enroll:${u.id}`, 10, 'Too many attempts. Try again in a few minutes.');
   const step = verifyTotp(u.totp_pending, ctx.body.code);
   if (step === null) {
-    countAttempt(session);
+    if (pending) countAttempt(ctx.session);
+    else recordFailure(`enroll:${u.id}`, 15 * 60_000);
     fail(400, 'That code does not match. Make sure the app shows this account and try the newest code.');
   }
   const backupCodes = tx(() => {
     db.prepare('UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = ? WHERE id = ?').run(step, u.id);
-    revokeSessions(u.id, session.token_hash);
+    revokeSessions(u.id, ctx.session.token_hash);
     return issueBackupCodes(u.id);
   });
   return { ...finishSignIn(ctx, u.id), backupCodes };
 });
 
+// Turn 2FA off for your own account (only while it isn't required for everyone).
+route('POST', '/api/me/2fa/disable', (ctx) => {
+  const me = requireUser(ctx);
+  if (twoFactorRequired()) fail(400, 'Two-step verification is required for everyone, so it can’t be turned off');
+  rateLimit(`disable2fa:${me.id}`, 10, 15 * 60_000, 'Too many attempts. Try again in a few minutes.');
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(me.id);
+  if (!verifyPassword(ctx.body.password, row.password_hash)) fail(400, 'Password is wrong');
+  tx(() => {
+    db.prepare('UPDATE users SET totp_secret = NULL, totp_pending = NULL WHERE id = ?').run(me.id);
+    db.prepare('DELETE FROM backup_codes WHERE user_id = ?').run(me.id);
+  });
+});
+
+// Require 2FA for everyone (super admins). Turning it on signs out everyone without 2FA, so they set it
+// up at their next sign-in; the admin turning it on must already have it.
+route('PUT', '/api/settings/security', (ctx) => {
+  const me = requireSuper(ctx);
+  const on = !!ctx.body.require_2fa;
+  if (!on && FORCE_2FA) fail(400, 'The server forces two-step verification on (REQUIRE_2FA=1), so it can’t be turned off here');
+  if (on && !db.prepare('SELECT totp_secret FROM users WHERE id = ?').get(me.id).totp_secret) {
+    fail(400, 'Turn on two-step verification for your own account first (Account page), then require it for everyone.');
+  }
+  let signedOut = 0;
+  tx(() => {
+    setSetting('require_2fa', on ? '1' : '0');
+    if (on) signedOut = Number(db.prepare('DELETE FROM auth_sessions WHERE user_id IN (SELECT id FROM users WHERE totp_secret IS NULL)').run().changes);
+  });
+  return { twoFactor: twoFactorRequired(), signedOut };
+});
+
 route('POST', '/api/logout', (ctx) => endSession(ctx));
 
 route('GET', '/api/me', (ctx) => {
-  if (!ctx.user) return { user: null, stage: REQUIRE_2FA ? ctx.session?.stage ?? null : null };
+  if (!ctx.user) return { user: null, stage: ctx.session?.stage ?? null };
   const left = db.prepare('SELECT COUNT(*) AS n FROM backup_codes WHERE user_id = ? AND used_at IS NULL').get(ctx.user.id).n;
-  return { user: { ...ctx.user, backup_codes_left: left } };
+  return { user: { ...ctx.user, has_2fa: !!ctx.session.row.totp_secret, backup_codes_left: left } };
 });
 
 route('PUT', '/api/me/password', (ctx) => {
@@ -463,10 +510,10 @@ route('PUT', '/api/me/password', (ctx) => {
 
 // New backup codes replace the old ones; needs a current authenticator code.
 route('POST', '/api/me/backup-codes', (ctx) => {
-  require2faOn();
   const u = requireUser(ctx);
   rateLimit(`backup:${u.id}`, 5, 15 * 60_000, 'Too many attempts. Try again in a few minutes.');
   const row = db.prepare('SELECT totp_secret, totp_last_step FROM users WHERE id = ?').get(u.id);
+  if (!row.totp_secret) fail(400, 'Two-step verification is not on for your account');
   const step = verifyTotp(row.totp_secret, ctx.body.code, row.totp_last_step);
   if (step === null) fail(400, 'That code is not valid');
   db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, u.id);
@@ -580,7 +627,7 @@ route('POST', '/api/invite/:token', (ctx) => {
         .run(username(ctx.body.username), t.name, pw, t.role, t.team_id, t.employee_id).lastInsertRowid,
     );
   });
-  if (!REQUIRE_2FA) return finishSignIn(ctx, userId);
+  if (!twoFactorRequired()) return finishSignIn(ctx, userId);
   startSession(ctx, userId, 'enroll');
   return { next: 'enroll' };
 });
@@ -754,6 +801,7 @@ route('PUT', '/api/teams/:id', (ctx) => {
       }
       // Preferences saved for weeks that no longer line up would never be used again.
       db.prepare("DELETE FROM week_prefs WHERE team_id = ? AND week_start >= ? AND CAST(strftime('%w', week_start) AS INTEGER) != ?").run(team.id, current, startDay);
+      db.prepare("DELETE FROM week_settings WHERE team_id = ? AND week_start >= ? AND CAST(strftime('%w', week_start) AS INTEGER) != ?").run(team.id, current, startDay);
       removedDrafts = upcoming.length;
     }
     db.prepare(
@@ -852,7 +900,17 @@ route('POST', '/api/schedule/generate', (ctx) => {
   const settings = weekPrefs(team.id, week);
   for (const e of emps) e.adjacent_off = weekSettings(settings, e.id).adjacent_off;
   const prefs = Object.fromEntries(emps.map((e) => [e.id, prefMinutes(weekSettings(settings, e.id).pref)]));
-  const result = generate(weekTeam(team, existing), emps, previousWeekRows(team.id, week), { pinned, prefs, firstWeekday: weekdayOf(week) });
+  const opts = { pinned, prefs, firstWeekday: weekdayOf(week) };
+  let result;
+  if (weekCoverage(team.id, week) === 'priority') {
+    try {
+      result = generatePriorityOnly(weekTeam(team, existing), emps, opts);
+    } catch (e) {
+      fail(400, e.message);
+    }
+  } else {
+    result = generate(weekTeam(team, existing), emps, previousWeekRows(team.id, week), opts);
+  }
   tx(() => {
     const sched = ensureSchedule(team, week);
     db.prepare('UPDATE schedules SET generated_at = ? WHERE id = ?').run(new Date().toISOString(), sched.id);
@@ -887,6 +945,20 @@ route('PUT', '/api/schedule/cell', (ctx) => {
     // A direct edit settles any pending suggestion for the same cell.
     db.prepare("UPDATE suggestions SET status = 'withdrawn' WHERE team_id = ? AND week_start = ? AND employee_id = ? AND day = ? AND status = 'pending'").run(team.id, week, emp.id, day);
   });
+  return schedulePayload(team, week, ctx.user);
+});
+
+// This week's coverage: '247' or 'priority' (everyone works in priority time; no 24/7 requirement).
+route('PUT', '/api/schedule/coverage', (ctx) => {
+  const b = ctx.body;
+  const team = loadTeam(b.team);
+  requireTeam(ctx, team.id);
+  const week = resolveWeek(team, b.week);
+  assertUnlocked(getSchedule(team.id, week));
+  if (isPastWeek(week)) fail(409, 'This week is over, so its coverage can’t be changed.');
+  if (!['247', 'priority'].includes(b.coverage)) fail(400, 'Coverage must be 247 or priority');
+  if (b.coverage === '247') db.prepare('DELETE FROM week_settings WHERE team_id = ? AND week_start = ?').run(team.id, week);
+  else db.prepare("INSERT INTO week_settings (team_id, week_start, coverage) VALUES (?, ?, ?) ON CONFLICT (team_id, week_start) DO UPDATE SET coverage = excluded.coverage").run(team.id, week, b.coverage);
   return schedulePayload(team, week, ctx.user);
 });
 

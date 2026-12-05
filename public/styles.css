@@ -329,3 +329,15 @@ table.users select[hidden] { display: none; }
 .suggestions li.st-pending .pill.st { background: var(--warn-bg); color: var(--warn); }
 .suggest-hint { margin: 0 0 8px; }
 .chip sup.nd { font-size: 9px; font-weight: 700; margin-left: 1px; opacity: .75; vertical-align: super; line-height: 0; }
+
+/* Link styled as a button (e.g. "Turn on two-step verification") */
+a.button { display: inline-block; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); text-decoration: none; font-weight: 600; font-size: 14px; color: var(--text); }
+a.button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+a.button.primary:hover { filter: brightness(1.08); }
+/* Checkbox with a label and explanation */
+.check-row { display: flex; flex-direction: row; gap: 10px; align-items: flex-start; cursor: pointer; font-weight: 400; }
+.check-row input { flex: none; }
+.check-row input { margin-top: 3px; width: auto; }
+/* Coverage picker and hours that don't need staff in priority-time-only weeks */
+.coverage-pick select { font-weight: 600; }
+.heat i.na, .legend i.na { background: var(--surface-2); opacity: .55; }

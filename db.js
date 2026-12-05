@@ -24,6 +24,20 @@ db.exec(`
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
+-- Per-week team options. coverage: '247' = round-the-clock coverage (default),
+-- 'priority' = everyone works during priority time only, no 24/7 requirement.
+CREATE TABLE IF NOT EXISTS week_settings (
+  team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  week_start TEXT NOT NULL,
+  coverage   TEXT NOT NULL DEFAULT '247' CHECK (coverage IN ('247', 'priority')),
+  PRIMARY KEY (team_id, week_start)
+);
+
 CREATE TABLE IF NOT EXISTS super_admins (
   id            INTEGER PRIMARY KEY,
   username      TEXT NOT NULL UNIQUE,

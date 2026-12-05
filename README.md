@@ -16,6 +16,12 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
   Shifts that cross midnight count toward the next day, and last week's final-night shifts carry into the new week.
 - **24/7 coverage**: every 15 minutes of the week must have at least *Minimum staff* on duty. This is possible
   whenever employees × 5 × 9h ≥ 168h × minimum staff (e.g. 4 people for 1 person on duty at all times).
+- **Coverage per week** (dashboard toolbar, team leads and super admins): **24/7** (default) or **Priority time
+  only**, for weeks where everyone works office hours. In a priority-time-only week, everyone works on the priority
+  days (5 shifts, or fewer when there are fewer priority days; with more than 5, the extra days off are spread
+  evenly). Each shift starts when priority time starts, or start times are staggered when priority time is longer
+  than a shift. Nights and other times aren't staffed and aren't flagged. Manual changes and weekly preferences
+  are kept. After switching, regenerate the week (the dashboard offers to).
 - **Minimum rest** between an employee's shifts (default 11h, per team).
 - **Priority time** (per team, e.g. 10:00–19:00). **Priority 0** employees get shifts where more than half falls
   inside priority time whenever 24/7 coverage allows it (coverage wins in very small teams; the dashboard flags it).
@@ -50,12 +56,18 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
 - **Invites**: on *Users* (or *Invite* next to an employee in Configuration), create a one-time link (valid 7 days)
   and send it privately. The invitee picks a username and password (and sets up 2FA when it's on). Link a user to their
   employee record so they can suggest changes for themselves.
-- **Two-step verification** is **off** by default: signing in needs only the password. Start the server with
-  `REQUIRE_2FA=1` to make it mandatory for everyone: authenticator-app codes (TOTP: Google/Microsoft Authenticator,
-  1Password…) plus 10 one-time backup codes; five wrong codes end the sign-in attempt. Authenticators people set up
-  earlier stay saved while it is off and work again when it is turned back on.
-- **Lost password or phone**: a super admin (or the team lead, for their users) creates a **reset link** (valid 24h).
-  It sets a new password (and, with 2FA on, requires setting it up again); existing sessions are signed out.
+- **Two-step verification** (authenticator-app codes, TOTP: Google/Microsoft Authenticator, 1Password…, plus 10
+  one-time backup codes; five wrong codes end the sign-in attempt):
+  - *Optional* by default: anyone can turn it on or off for their own account on the **Account** page. Accounts
+    with it on are asked for a code at every sign-in.
+  - A super admin can **require it for everyone** (Users → Security). Turning that on signs out everyone without
+    it, and they set it up at their next sign-in. The admin must have it on themselves first.
+  - `REQUIRE_2FA=1` on the server forces it on, and the switch can't turn it off.
+- **Forgotten password or lost phone**: a super admin (or the team lead, for their users) clicks **Reset password** on
+  the Users page and sends the one-time link (valid 24h). It sets a new password and turns off 2FA for that account
+  (set up again if required); existing sessions are signed out. To change your own password, use the Account page.
+- **Locked-out super admin** (no one to send a reset link): on the server run
+  `npm run reset-password -- <username>`. It prints a temporary password, turns off that account's 2FA and signs it out.
 - **Suggestions**: a user picks a new time (or Off) in their own row. The lead sees *Suggested changes* on the
   dashboard; approving applies it as a manual change (kept on regenerate). Locked weeks take no suggestions.
 - **Upgrading** from the earlier version: the old super admin and team admin logins keep working (team admins become
@@ -63,6 +75,6 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
 
 ## Config
 `PORT` (default 3000), `DB_PATH` (default `data/shifts.db`), `COOKIE_SECURE=1` when served over HTTPS (recommended:
-put it behind HTTPS before inviting people), `REQUIRE_2FA=1` to require two-step verification, `TOTP_ISSUER` (name shown in authenticator apps, default "Shift Scheduler").
+put it behind HTTPS before inviting people), `REQUIRE_2FA=1` to force two-step verification on for everyone (otherwise a super admin decides on the Users page), `TOTP_ISSUER` (name shown in authenticator apps, default "Shift Scheduler").
 `TRUST_PROXY=1` when running behind a reverse proxy that sets `X-Forwarded-For`, so sign-in limits apply per visitor
 rather than to everyone at once. Sign-in is blocked for 15 minutes after 10 wrong passwords for one username or 20 from one address.

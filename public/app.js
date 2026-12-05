@@ -20,8 +20,8 @@ function store(key, value) {
 }
 
 // stage: where a half-finished sign-in stands ('mfa' = code needed, 'enroll' = 2FA setup needed).
-// twoFactor: whether the server requires two-step verification (REQUIRE_2FA=1).
-const state = { me: null, stage: null, needsSetup: false, twoFactor: false, teamId: store('teamId'), week: null, cfgTeamId: null, backupCodes: null };
+// twoFactor: whether two-step verification is required for everyone; twoFactorForced: set by the server (REQUIRE_2FA=1).
+const state = { me: null, stage: null, needsSetup: false, twoFactor: false, twoFactorForced: false, teamId: store('teamId'), week: null, cfgTeamId: null, backupCodes: null };
 const ROLE_LABEL = { super: 'Super admin', lead: 'Team lead', user: 'User' };
 const isManager = (me) => me && (me.role === 'super' || me.role === 'lead');
 
@@ -182,7 +182,7 @@ async function render() {
     if (r !== want) return void (location.hash = `#${want}`);
   }
   if (state.me && (PUBLIC_ROUTES.includes(r) || r.startsWith('/invite/'))) {
-    if (!(r === '/enroll' && state.backupCodes)) return void (location.hash = '#/');
+    if (r !== '/enroll') return void (location.hash = '#/'); // /enroll: turning on 2FA from the Account page
   }
   renderNav();
   try {
@@ -268,6 +268,10 @@ function renderLogin() {
       <label>Username<input name="username" autocomplete="username" required autofocus></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <button class="primary">Continue</button>
+      <details class="manual"><summary>Forgot your password?</summary>
+        <p class="small muted">Ask your team lead or a super admin to create a <b>password reset link</b> for you (Users page → Reset password).
+        A super admin who is locked out can run <code>npm run reset-password -- &lt;username&gt;</code> on the server for a temporary password.</p>
+      </details>
     </form>`,
   );
   $('#auth-form').addEventListener('submit', (e) => {
@@ -336,7 +340,8 @@ async function renderEnroll(seq) {
     wireBackupCodes(codes);
     $('#done').addEventListener('click', () => {
       state.backupCodes = null;
-      location.hash = '#/';
+      location.hash = state.fromAccount ? '#/account' : '#/';
+      state.fromAccount = false;
     });
     return;
   }
@@ -345,7 +350,9 @@ async function renderEnroll(seq) {
   const grouped = setup.secret.match(/.{1,4}/g).join(' ');
   authCard(
     'Set up two-step verification',
-    'Two-step verification is required for every account.',
+    setup.required && !state.me
+      ? 'Two-step verification is required for every account.'
+      : 'Each sign-in will also ask for a code from your phone, so a stolen password alone can’t get in.',
     `<ol class="steps">
       <li>Install an authenticator app such as Google Authenticator, Microsoft Authenticator or 1Password.</li>
       <li>Scan this QR code with the app.
@@ -360,7 +367,8 @@ async function renderEnroll(seq) {
           <button class="primary">Turn on two-step verification</button>
         </form>
       </li>
-    </ol>`,
+    </ol>
+    ${state.me ? '<p><a href="#/account">Cancel</a></p>' : ''}`,
   );
   $('#copy-secret').addEventListener('click', () => copyText(setup.secret).then(() => toast('Key copied')));
   $('#auth-form').addEventListener('submit', (e) => {
@@ -368,6 +376,7 @@ async function renderEnroll(seq) {
     act(async () => {
       try {
         const res = await api('POST', '/api/2fa/enable', formData(e.target));
+        state.fromAccount = !!state.me;
         state.me = res.user;
         state.stage = null;
         state.backupCodes = res.backupCodes;
@@ -453,6 +462,8 @@ async function renderDashboard(seq) {
   if (seq !== renderSeq) return;
 
   const { team, schedule, rows, analysis, canManage, pinnedCount, myEmployeeId, suggestions } = data;
+  // Coverage for this week: '247' (round the clock) or 'priority' (everyone in priority time only).
+  const priorityOnly = data.coverage === 'priority';
   const DAYS = data.dayNames;
   state.week = data.week;
   const locked = !!schedule?.locked;
@@ -482,10 +493,12 @@ async function renderDashboard(seq) {
       : '<span class="pill draft">Draft</span>';
 
   const covStat = !analysis
-    ? '<div class="stat"><span>Coverage</span><b>—</b><small>No schedule for this week</small></div>'
+    ? `<div class="stat"><span>Coverage</span><b>—</b><small>No schedule for this week${priorityOnly ? ' · priority time only' : ''}</small></div>`
     : analysis.fullCoverage
-      ? `<div class="stat ok"><span>Coverage</span><b>24/7 covered</b><small>Every hour has ${min}+ on duty${analysis.carriedOver ? ' (incl. carry-over from last week)' : ''}</small></div>`
-      : `<div class="stat bad"><span>Coverage</span><b>${analysis.uncoveredHours}h uncovered</b><small>${analysis.gaps.length} gap${analysis.gaps.length === 1 ? '' : 's'} this week</small></div>`;
+      ? priorityOnly
+        ? `<div class="stat ok"><span>Coverage</span><b>Priority time covered</b><small>Every priority hour has ${min}+ on duty · no 24/7 this week</small></div>`
+        : `<div class="stat ok"><span>Coverage</span><b>24/7 covered</b><small>Every hour has ${min}+ on duty${analysis.carriedOver ? ' (incl. carry-over from last week)' : ''}</small></div>`
+      : `<div class="stat bad"><span>Coverage</span><b>${analysis.uncoveredHours}h ${priorityOnly ? 'of priority time ' : ''}uncovered</b><small>${analysis.gaps.length} gap${analysis.gaps.length === 1 ? '' : 's'} this week</small></div>`;
 
   const pw = analysis?.priorityWindow;
   const stats = `
@@ -576,7 +589,9 @@ async function renderDashboard(seq) {
           .map(
             (hours, d) => `<td><div class="heat">${hours
               .map((n, h) => {
-                const lvl = n < min ? 'l0' : n === min ? 'l1' : n === min + 1 ? 'l2' : 'l3';
+                // Priority-time-only weeks: hours outside priority time don't need anyone.
+                const needed = !priorityOnly || analysis.priorityHours?.[d][h];
+                const lvl = n < min ? (needed ? 'l0' : 'na') : n === min ? 'l1' : n === min + 1 ? 'l2' : 'l3';
                 const at = T + h * 60; // hour h of the day starts at the week start time
                 const when = `${DAYS[(d + Math.floor(at / 1440)) % 7]} ${pad(Math.floor(at / 60) % 24)}:${pad(at % 60)}`;
                 return `<i class="${lvl} ${analysis.priorityHours?.[d][h] ? 'pw' : ''}" title="${when} · ${n} on duty"></i>`;
@@ -602,7 +617,7 @@ async function renderDashboard(seq) {
           problems.length
             ? `<ul class="checks">${shown.map((p) => `<li class="${p.kind}">${p.m}</li>`).join('')}</ul>
                ${problems.length > shown.length ? `<p class="muted small">+${problems.length - shown.length} more</p>` : ''}`
-            : '<p class="ok-text">All good: full 24/7 coverage, 5 shifts per person, priority, rest and days-off rules met.</p>'
+            : `<p class="ok-text">All good: ${priorityOnly ? 'priority time fully covered, everyone in priority time' : 'full 24/7 coverage, 5 shifts per person'}, priority, rest and days-off rules met.</p>`
         }
       </section>`
     : '';
@@ -661,6 +676,14 @@ async function renderDashboard(seq) {
       </div>
       ${T ? `<span class="muted small" title="Each day runs from ${startTime} to ${startTime} the next day. Shifts marked +1 start on the next calendar day.">Days start ${startTime}</span>` : ''}
       ${statusPill}
+      ${
+        canManage && !locked && !data.past
+          ? `<label class="field-inline coverage-pick" title="24/7: round-the-clock coverage. Priority time only: everyone works during priority time (${team.priority_start}–${team.priority_end}) and nights/other times aren't staffed.">Coverage
+              <select id="coverage"><option value="247" ${priorityOnly ? '' : 'selected'}>24/7</option><option value="priority" ${priorityOnly ? 'selected' : ''}>Priority time only</option></select></label>`
+          : priorityOnly
+            ? `<span class="pill" title="Everyone works during priority time; no 24/7 coverage this week">Priority time only</span>`
+            : ''
+      }
       <div class="spacer"></div>
       ${rows.length ? '<button id="copy" class="ghost" title="Copy names and shift times; paste into Excel or Google Sheets">Copy for Excel</button>' : ''}
       ${
@@ -691,7 +714,7 @@ async function renderDashboard(seq) {
       </div>
       ${
         analysis
-          ? `<div class="legend"><span><i class="l0"></i>below minimum</span><span><i class="l1"></i>minimum</span><span><i class="l2"></i>+1</span><span><i class="l3"></i>+2 or more</span><span><i class="pw-key"></i>priority time</span>${canManage ? '<span><i class="pin-key"></i>set manually (kept on regenerate)</span>' : ''}</div>`
+          ? `<div class="legend"><span><i class="l0"></i>below minimum</span><span><i class="l1"></i>minimum</span><span><i class="l2"></i>+1</span><span><i class="l3"></i>+2 or more</span>${priorityOnly ? '<span><i class="na"></i>not needed this week</span>' : ''}<span><i class="pw-key"></i>priority time</span>${canManage ? '<span><i class="pin-key"></i>set manually (kept on regenerate)</span>' : ''}</div>`
           : ''
       }
     </section>
@@ -713,6 +736,17 @@ async function renderDashboard(seq) {
     e.target.disabled = true;
     e.target.textContent = 'Generating…';
     act(() => api('POST', '/api/schedule/generate', { team: team.id, week: state.week }), 'Schedule generated');
+  });
+  $('#coverage')?.addEventListener('change', (e) => {
+    const value = e.target.value;
+    const label = value === 'priority' ? 'priority time only' : '24/7 coverage';
+    act(async () => {
+      await api('PUT', '/api/schedule/coverage', { team: team.id, week: state.week, coverage: value });
+      if (schedule && confirm(`This week is now ${label}. Regenerate the schedule to match?${pinnedCount ? ` Your ${pinnedCount} manual change${pinnedCount === 1 ? '' : 's'} will be kept.` : ''}`)) {
+        await api('POST', '/api/schedule/generate', { team: team.id, week: state.week });
+        toast(`Regenerated for ${label}`);
+      } else toast(`This week is set to ${label}${schedule ? '' : ' · generate the schedule when ready'}`);
+    });
   });
   $('#lock')?.addEventListener('click', () =>
     act(() => api('POST', '/api/schedule/lock', { team: team.id, week: state.week, locked: !locked }), locked ? 'Week unlocked' : 'Week locked'),
@@ -1060,22 +1094,24 @@ async function renderUsers(seq) {
 
   const userRowHtml = (u) => {
     const self = u.id === me.id;
-    const twofa = u.has_2fa ? '<span class="pill small ok">On</span>' : '<span class="pill small warn">Not set up</span>';
+    const twofa = u.has_2fa ? '<span class="pill small ok">On</span>' : state.twoFactor ? '<span class="pill small warn">Not set up</span>' : '<span class="muted small">Off</span>';
+    const resetBtn = `<button class="ghost small" data-reset="${u.id}" data-name="${esc(u.name)}" title="Create a link that lets ${esc(u.name)} choose a new password">Reset password</button>`;
+    const selfLink = '<a href="#/account" class="small">Change your password</a>';
     if (!isSuper) {
       return `<tr class="${u.active ? '' : 'inactive'}"><td><b>${esc(u.name)}</b><br><span class="muted small">${esc(u.username)}</span></td>
-        <td>${ROLE_LABEL[u.role]}</td><td>${u.employee_name ? esc(u.employee_name) : '<span class="muted">—</span>'}</td>${state.twoFactor ? `<td>${twofa}</td>` : ''}<td>${fmtWhen(u.last_login_at)}</td>
-        <td class="right">${self ? '<span class="muted small">You</span>' : `<button class="ghost small" data-reset="${u.id}" data-name="${esc(u.name)}">Reset link</button>`}</td></tr>`;
+        <td>${ROLE_LABEL[u.role]}</td><td>${u.employee_name ? esc(u.employee_name) : '<span class="muted">—</span>'}</td><td>${twofa}</td><td>${fmtWhen(u.last_login_at)}</td>
+        <td class="right">${self ? selfLink : resetBtn}</td></tr>`;
     }
     return `<tr data-user="${u.id}" class="${u.active ? '' : 'inactive'}">
       <td><b>${esc(u.name)}</b>${self ? ' <span class="tag you">You</span>' : ''}<br><span class="muted small">${esc(u.username)}</span></td>
       <td><select name="role" aria-label="Role">${['user', 'lead', 'super'].map((r) => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
         <select name="team_id" aria-label="Team they lead" ${u.role === 'lead' ? '' : 'hidden'}>${teamOptions(u.team_id)}</select></td>
       <td><select name="employee_id" aria-label="Employee on the schedule"><option value="">— None —</option>${empOptions(u.employee_id, true)}</select></td>
-      ${state.twoFactor ? `<td>${twofa}</td>` : ''}
+      <td>${twofa}</td>
       <td>${fmtWhen(u.last_login_at)}</td>
       <td class="right nowrap">
         <button class="small" data-save-user>Save</button>
-        ${self ? '' : `<button class="ghost small" data-reset="${u.id}" data-name="${esc(u.name)}">Reset link</button>
+        ${self ? selfLink : `${resetBtn}
         ${u.active ? '<button class="danger small" data-deactivate>Deactivate</button>' : '<button class="ghost small" data-activate>Reactivate</button>'}`}
       </td></tr>`;
   };
@@ -1084,17 +1120,48 @@ async function renderUsers(seq) {
     <section class="card">
       <h2>Accounts <span class="muted">(${users.filter((u) => u.active).length} active)</span></h2>
       <div class="table-wrap"><table class="list users">
-        <thead><tr><th>Name</th><th>Role</th><th>Employee</th>${state.twoFactor ? '<th>2-step</th>' : ''}<th>Last sign-in</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Role</th><th>Employee</th><th>2-step</th><th>Last sign-in</th><th></th></tr></thead>
         <tbody>${users.map(userRowHtml).join('')}</tbody></table></div>
-      <p class="muted small">A <b>reset link</b> lets someone who lost their password${state.twoFactor ? ' or phone choose a new password and set up two-step verification again' : ' choose a new one'}.</p>
+      <p class="muted small"><b>Reset password</b> creates a one-time link (valid 24 hours) that lets someone choose a new password. It also turns off their two-step verification, for a lost phone.</p>
     </section>`;
+
+  const securityCard = isSuper
+    ? `<section class="card">
+        <h2>Security</h2>
+        <label class="check-row"><input type="checkbox" id="require-2fa" ${state.twoFactor ? 'checked' : ''} ${state.twoFactorForced ? 'disabled' : ''}>
+          <span><b>Require two-step verification for everyone</b><br>
+          <span class="muted small">${
+            state.twoFactorForced
+              ? 'Forced on by the server (REQUIRE_2FA=1).'
+              : state.twoFactor
+                ? 'Everyone signs in with a password and a code from an authenticator app.'
+                : 'Off: people sign in with their password. Anyone can still turn it on for their own account on the Account page. Turning this on signs out everyone without it, and they set it up at their next sign-in.'
+          }</span></span></label>
+      </section>`
+    : '';
 
   $app.innerHTML = `
     <div class="page-head">
       <h1>Users</h1>
       <p class="muted">${isSuper ? 'Everyone who can sign in. Accounts are invite-only.' : `Accounts for <b>${esc(me.team_name ?? '')}</b>. Accounts are invite-only.`}</p>
     </div>
-    ${inviteCard}${invitesCard}${usersCard}`;
+    ${inviteCard}${invitesCard}${usersCard}${securityCard}`;
+
+  $('#require-2fa')?.addEventListener('change', (e) => {
+    const on = e.target.checked;
+    if (on && !confirm('Require two-step verification for everyone? Everyone without it is signed out and must set it up at their next sign-in.')) {
+      e.target.checked = false;
+      return;
+    }
+    act(async () => {
+      const res = await api('PUT', '/api/settings/security', { require_2fa: on });
+      state.twoFactor = res.twoFactor;
+      toast(on ? `Two-step verification is now required${res.signedOut ? ` · ${res.signedOut} session(s) signed out` : ''}` : 'Two-step verification is no longer required');
+    }).then(() => {
+      const box = $('#require-2fa');
+      if (box) box.checked = state.twoFactor; // undo the tick if saving failed
+    });
+  });
 
   // Invite form: the team picker only matters for team leads.
   const form = $('#invite-form');
@@ -1126,7 +1193,7 @@ async function renderUsers(seq) {
   );
   $$('[data-reset]').forEach((b) =>
     b.addEventListener('click', () => {
-      if (!confirm(`Create a reset link for ${b.dataset.name}? When they use it they choose a new password${state.twoFactor ? ' and set up two-step verification again' : ''}. Their current password keeps working until then.`)) return;
+      if (!confirm(`Create a password reset link for ${b.dataset.name}? When they use it they choose a new password${state.twoFactor ? ' and set up two-step verification again' : ' (their two-step verification is turned off)'}. Their current password keeps working until then.`)) return;
       act(async () => {
         const res = await api('POST', `/api/users/${b.dataset.reset}/reset`);
         showLink(`Reset link for ${esc(b.dataset.name)}`, 'Send this to them privately.', res);
@@ -1193,15 +1260,22 @@ async function renderAccount(seq) {
       </form>
       <p class="muted small">Changing your password signs you out on other devices.</p>
     </section>
-    ${state.twoFactor ? `    <section class="card">
-      <h2>Two-step verification <span class="pill small ok">On</span></h2>
+    <section class="card">
+      ${
+        me.has_2fa
+          ? `<h2>Two-step verification <span class="pill small ok">On</span></h2>
       <p class="muted">Backup codes left: <b>${me.backup_codes_left}</b> of 10.${me.backup_codes_left <= 3 ? ' <span class="warn-text">Running low: make new ones.</span>' : ''}</p>
       ${codes ? backupCodesHtml(codes) : `<form id="codes-form" class="inline">
         <input name="code" class="code-input small" inputmode="numeric" autocomplete="one-time-code" required maxlength="7" placeholder="123 456" aria-label="Code from your authenticator app">
         <button>Make new backup codes</button>
       </form>
-      <p class="muted small">Enter a code from your authenticator app. New codes replace all old ones. To move to a new phone, ask an admin for a reset link.</p>`}
-    </section>` : ''}`;
+      <p class="muted small">Enter a code from your authenticator app. New codes replace all old ones. To move to a new phone, ask an admin for a password reset link.</p>`}
+      ${state.twoFactor ? '<p class="muted small">Required for everyone, so it can’t be turned off.</p>' : '<button class="ghost small" id="disable-2fa">Turn off two-step verification</button>'}`
+          : `<h2>Two-step verification <span class="pill small">Off</span></h2>
+      <p class="muted">Add a code from an authenticator app to every sign-in, so a stolen password alone can’t get in.</p>
+      <a class="button primary" href="#/enroll">Turn on two-step verification</a>`
+      }
+    </section>`;
   if (codes) wireBackupCodes(codes);
   $('#pw-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1210,6 +1284,11 @@ async function renderAccount(seq) {
       if (f.next !== f.confirm) throw new Error('The new passwords don’t match');
       await api('PUT', '/api/me/password', { current: f.current, next: f.next });
     }, 'Password changed');
+  });
+  $('#disable-2fa')?.addEventListener('click', () => {
+    const pw = prompt('Enter your password to turn off two-step verification:');
+    if (!pw) return;
+    act(() => api('POST', '/api/me/2fa/disable', { password: pw }), 'Two-step verification turned off');
   });
   $('#codes-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1226,6 +1305,7 @@ async function renderAccount(seq) {
     const [setup, me] = await Promise.all([api('GET', '/api/setup-status'), api('GET', '/api/me')]);
     state.needsSetup = setup.needsSetup;
     state.twoFactor = !!setup.twoFactor;
+    state.twoFactorForced = !!setup.twoFactorForced;
     state.me = me.user;
     state.stage = me.user ? null : me.stage;
   } catch (e) {
