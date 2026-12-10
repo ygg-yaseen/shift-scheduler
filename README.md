@@ -44,7 +44,13 @@ including the dashboard, requires signing in. Accounts are **invite-only**.
 - **Manual changes are kept**: any cell an admin edits on the dashboard (a shift or a day off) is pinned (dot marker).
   *Regenerate* keeps pinned cells exactly and re-plans everything else around them. Pick "Let scheduler decide"
   in a cell, or *Clear manual changes*, to release pins.
-- **Copy for Excel** (dashboard, every signed-in user): copies the week's names and shift times; paste into Excel or Google Sheets.
+- **Copy for Excel** (dashboard, every signed-in user): copies the week's (or month's) names and shift times; paste into Excel or Google Sheets.
+- **Month view** (Week / Month toggle on the dashboard): every day of a calendar month for every employee, with each
+  schedule week's status (not generated, draft, locked) and coverage above it. Click a week to open, edit or lock it.
+- **Schedule a month** (month view, admins): pick a start date and every week from that date to the same date next
+  month is generated in order, so rest rules carry from one week into the next. Weeks are planned whole; if the start
+  date is mid-week, the days before it keep their current shifts. Manual changes are kept, locked weeks are skipped,
+  and each week uses its own coverage and preferences. The start date can't be in the past.
 - **Weekly locking**: a locked week can't be regenerated or edited until unlocked.
   Weeks that are over can't be regenerated either (single shifts can still be corrected), so removed employees stay in the history.
 

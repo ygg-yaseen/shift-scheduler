@@ -887,27 +887,29 @@ route('GET', '/api/schedule', (ctx) => {
   return schedulePayload(team, resolveWeek(team, ctx.query.week), user);
 });
 
-route('POST', '/api/schedule/generate', (ctx) => {
-  const team = loadTeam(ctx.body.team);
-  requireTeam(ctx, team.id);
-  const week = resolveWeek(team, ctx.body.week);
-  assertUnlocked(getSchedule(team.id, week));
+// Plans one week. Hand-set (pinned) cells are kept exactly; everything else is re-planned around them.
+// keepBefore: days 0..keepBefore-1 keep their current shifts too (used when a month starts mid-week).
+// Throws an HTTP error (fail) for weeks that can't be generated.
+function generateWeek(team, week, { keepBefore = 0 } = {}) {
+  const existing = getSchedule(team.id, week);
+  assertUnlocked(existing);
   // Regenerating only plans current employees, so it would erase anyone removed since then.
   if (isPastWeek(week)) fail(409, 'This week is over, so it can’t be regenerated. You can still change single shifts.');
   const emps = db.prepare('SELECT id, priority FROM employees WHERE team_id = ? AND active = 1').all(team.id);
   if (!emps.length) fail(400, 'Add employees to this team first');
-  // Cells the admin set by hand are kept exactly; everything else is re-planned around them.
-  const existing = getSchedule(team.id, week);
-  const pinned = {};
+  const pinned = {}; // cells stored as manual changes
+  const fixed = {}; // cells the generator must keep: pinned ones plus days before keepBefore
   if (existing) {
-    for (const a of db.prepare('SELECT employee_id, day, shift_start FROM assignments WHERE schedule_id = ? AND pinned = 1').all(existing.id)) {
-      (pinned[a.employee_id] ??= Array(7).fill(undefined))[a.day] = a.shift_start;
+    const active = new Set(emps.map((e) => e.id));
+    for (const a of db.prepare('SELECT employee_id, day, shift_start, pinned FROM assignments WHERE schedule_id = ?').all(existing.id)) {
+      if (a.pinned) (pinned[a.employee_id] ??= Array(7).fill(undefined))[a.day] = a.shift_start;
+      if (a.pinned || (a.day < keepBefore && active.has(a.employee_id))) (fixed[a.employee_id] ??= Array(7).fill(undefined))[a.day] = a.shift_start;
     }
   }
   const settings = weekPrefs(team.id, week);
   for (const e of emps) e.adjacent_off = weekSettings(settings, e.id).adjacent_off;
   const prefs = Object.fromEntries(emps.map((e) => [e.id, prefMinutes(weekSettings(settings, e.id).pref)]));
-  const opts = { pinned, prefs, firstWeekday: weekdayOf(week) };
+  const opts = { pinned: fixed, prefs, firstWeekday: weekdayOf(week) };
   let result;
   if (weekCoverage(team.id, week) === 'priority') {
     try {
@@ -921,13 +923,122 @@ route('POST', '/api/schedule/generate', (ctx) => {
   tx(() => {
     const sched = ensureSchedule(team, week);
     db.prepare('UPDATE schedules SET generated_at = ? WHERE id = ?').run(new Date().toISOString(), sched.id);
+    // Removed employees' kept days (before keepBefore) stay on the schedule as they were.
+    const keepOld = keepBefore > 0 ? db.prepare('SELECT employee_id, day, shift_start, pinned FROM assignments WHERE schedule_id = ? AND day < ? AND employee_id NOT IN (SELECT id FROM employees WHERE team_id = ? AND active = 1)').all(sched.id, keepBefore, team.id) : [];
     db.prepare('DELETE FROM assignments WHERE schedule_id = ?').run(sched.id);
     const ins = db.prepare('INSERT INTO assignments (schedule_id, employee_id, day, shift_start, pinned) VALUES (?, ?, ?, ?, ?)');
     for (const [empId, days] of Object.entries(result)) {
       days.forEach((s, d) => ins.run(sched.id, Number(empId), d, s, pinned[empId]?.[d] !== undefined ? 1 : 0));
     }
+    for (const a of keepOld) ins.run(sched.id, a.employee_id, a.day, a.shift_start, a.pinned);
   });
+}
+
+route('POST', '/api/schedule/generate', (ctx) => {
+  const team = loadTeam(ctx.body.team);
+  requireTeam(ctx, team.id);
+  const week = resolveWeek(team, ctx.body.week);
+  generateWeek(team, week);
   return schedulePayload(team, week, ctx.user);
+});
+
+// One calendar month after `iso` (31 Jan -> 28/29 Feb), YYYY-MM-DD.
+function addMonthISO(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); // days in the next month
+  return new Date(Date.UTC(y, m, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
+// The schedule weeks covering [from, to] in order, each with the dates it contributes.
+function weeksCovering(team, from, to) {
+  const weeks = [];
+  for (let cursor = from; cursor <= to; ) {
+    const week = resolveWeek(team, cursor);
+    weeks.push(week);
+    cursor = addDaysISO(week, 7);
+  }
+  return weeks;
+}
+
+// Schedule a whole month: every week from the start date to the day before the same date next
+// month, in order (so each week's rest rules see the week before). Days before the start date
+// keep their current shifts; locked and finished weeks are skipped.
+route('POST', '/api/schedule/generate-month', (ctx) => {
+  const team = loadTeam(ctx.body.team);
+  requireTeam(ctx, team.id);
+  const start = String(ctx.body.start ?? '');
+  if (!weekStartOf(start)) fail(400, 'Start date must be a valid date');
+  if (start < todayISO()) fail(400, 'The start date can’t be in the past');
+  const end = addDaysISO(addMonthISO(start), -1);
+  const results = [];
+  for (const week of weeksCovering(team, start, end)) {
+    const keepBefore = Math.max(0, daysBetween(week, start));
+    try {
+      generateWeek(team, week, { keepBefore });
+      results.push({ week, status: 'generated' });
+    } catch (e) {
+      if (!e.status) throw e;
+      results.push({ week, status: e.status === 423 ? 'locked' : 'error', message: e.message });
+    }
+  }
+  return { start, end, weeks: results };
+});
+
+// Month view: every date of a calendar month (YYYY-MM) with each employee's shift, plus a
+// summary of each schedule week that touches the month. Read-only; weeks are edited one at a time.
+route('GET', '/api/schedule/month', (ctx) => {
+  const user = requireUser(ctx);
+  const team = loadTeam(ctx.query.team);
+  const m = /^(\d{4})-(\d{2})$/.exec(ctx.query.month ?? '');
+  if (!m || +m[2] < 1 || +m[2] > 12) fail(400, 'month must be YYYY-MM');
+  const first = `${m[1]}-${m[2]}-01`;
+  const last = addDaysISO(addMonthISO(first), -1);
+  const n = daysBetween(first, last) + 1;
+  const dates = Array.from({ length: n }, (_, i) => addDaysISO(first, i));
+  const rows = new Map();
+  const weeks = [];
+  const days = [];
+  for (const week of weeksCovering(team, first, last)) {
+    const p = schedulePayload(team, week, user);
+    const a = p.analysis;
+    weeks.push({
+      week,
+      end: addDaysISO(week, 6),
+      status: !p.schedule ? 'none' : p.schedule.locked ? 'locked' : 'draft',
+      coverage: p.coverage,
+      startTime: p.startTime,
+      past: p.past,
+      fullCoverage: a ? a.fullCoverage : null,
+      uncoveredHours: a ? a.uncoveredHours : null,
+      issues: a ? a.issues.length + a.gaps.length : null,
+      pending: p.suggestions.filter((x) => x.status === 'pending').length,
+    });
+    for (const r of p.rows) {
+      if (!rows.has(r.id)) rows.set(r.id, { id: r.id, name: r.name, priority: r.priority, active: r.active, shifts: Array(n).fill(undefined) });
+      for (let d = 0; d < 7; d++) {
+        const i = daysBetween(first, addDaysISO(week, d));
+        if (i >= 0 && i < n) rows.get(r.id).shifts[i] = r.scheduled ? r.days[d] : undefined;
+      }
+    }
+    for (let d = 0; d < 7; d++) {
+      const i = daysBetween(first, addDaysISO(week, d));
+      if (i >= 0 && i < n) days[i] = { date: dates[i], week, day: d, name: p.dayNames[d], priorityDay: !!(team.priority_days >> weekdayOf(dates[i]) & 1) };
+    }
+  }
+  // Removed employees only show if they were on a schedule this month.
+  const list = [...rows.values()]
+    .filter((r) => r.active || r.shifts.some((s) => s !== undefined))
+    .map((r) => ({ ...r, shifts: r.shifts.map((s) => (s === undefined ? '' : s)) })) // '' = no schedule, null = off
+    .sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+  return {
+    team: publicTeam(team),
+    month: `${m[1]}-${m[2]}`,
+    days,
+    weeks,
+    rows: list,
+    canManage: canManage(user, team.id),
+    myEmployeeId: user.employee_id ?? null,
+  };
 });
 
 route('PUT', '/api/schedule/cell', (ctx) => {

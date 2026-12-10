@@ -150,10 +150,10 @@ form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; ma
 form.inline > input[name="name"] { flex: 1 1 200px; }
 
 /* toolbar */
-.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .field-inline { flex-direction: row; align-items: center; gap: 8px; }
 .weeknav { display: flex; align-items: center; gap: 6px; }
-.week { font-weight: 600; min-width: 170px; text-align: center; }
+.week { font-weight: 600; min-width: 150px; text-align: center; }
 .spacer { flex: 1; }
 .lock-note { margin: 0 0 8px; }
 
@@ -341,3 +341,32 @@ a.button.primary:hover { filter: brightness(1.08); }
 /* Coverage picker and hours that don't need staff in priority-time-only weeks */
 .coverage-pick select { font-weight: 600; }
 .heat i.na, .legend i.na { background: var(--surface-2); opacity: .55; }
+
+/* week / month toggle */
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--surface); color: var(--muted); padding: 6px 10px; font-weight: 600; box-shadow: none; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button.on { background: var(--accent); color: var(--accent-text); }
+
+/* month grid */
+.grid.month td, .grid.month th { padding: 4px 2px; }
+.grid.month td.m { min-width: 44px; font-variant-numeric: tabular-nums; }
+.grid.month thead th { font-size: 11.5px; }
+.grid.month thead th.nonoffice { color: var(--muted); opacity: .7; }
+.grid.month thead th.today { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.grid.month .wk-start { border-left: 2px solid var(--border); }
+.grid.month th.wk { text-align: left; padding: 6px 8px; border-left: 2px solid var(--border); white-space: nowrap; }
+.grid.month th.wk small { display: flex; gap: 6px; align-items: center; margin-top: 3px; }
+.grid.month th.wk .ok-text, .grid.month th.wk .bad-text { font-weight: 600; }
+.bad-text { color: var(--danger); }
+.sg-count { color: var(--warn); font-weight: 600; }
+.linkish { background: none; border: 0; padding: 0; color: var(--text); font-weight: 700; font-size: 12.5px; cursor: pointer; box-shadow: none; }
+.linkish:hover { color: var(--accent); text-decoration: underline; }
+.mchip { display: block; padding: 4px 0; border-radius: 6px; font-size: 11.5px; font-weight: 600; }
+.mchip sup { font-size: 9px; }
+.mchip.off { background: var(--off-bg); color: var(--off-fg); font-weight: 500; }
+.mchip.none { color: var(--muted); }
+.grid.month tfoot td { font-size: 12px; color: var(--muted); font-weight: 600; }
+.month-rules { padding-left: 18px; margin: 8px 0 14px; }
+.month-rules li { margin: 3px 0; }
+.link-dialog form label { margin-bottom: 4px; }
