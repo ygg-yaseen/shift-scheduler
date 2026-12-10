@@ -947,51 +947,57 @@ async function renderMonth(seq, teams) {
   const today = localISO(new Date());
   const thisMonth = today.slice(0, 7);
   const weekOf = Object.fromEntries(weeks.map((w) => [w.week, w]));
-  const T = (w) => toMin(weekOf[w].startTime || '00:00');
-
-  // Week bands above the dates: status and coverage of each schedule week, click to open it.
-  const spans = [];
-  for (const d of days) {
-    if (spans.at(-1)?.week === d.week) spans.at(-1).n++;
-    else spans.push({ week: d.week, n: 1 });
-  }
   const statusText = { none: 'Not generated', draft: 'Draft', locked: 'Locked' };
-  const band = ({ week, n }) => {
-    const w = weekOf[week];
-    const cov = w.status === 'none' ? '' : w.fullCoverage ? `<span class="ok-text">✓ ${w.coverage === 'priority' ? 'office time' : '24/7'}</span>` : `<span class="bad-text">${w.uncoveredHours}h gaps</span>`;
-    return `<th colspan="${n}" class="wk wk-${w.status}">
-      <button type="button" class="linkish" data-week="${week}" title="Open the week of ${fmtDate(week, { day: 'numeric', month: 'short' })}${w.pending ? ` · ${w.pending} suggestion${w.pending === 1 ? '' : 's'} waiting` : ''}">
-        ${n >= 3 ? `${fmtDate(week, { day: 'numeric', month: 'short' })} – ${fmtDate(w.end, { day: 'numeric', month: 'short' })}` : '›'}</button>
-      ${n >= 3 ? `<small><span class="pill small ${w.status === 'none' ? '' : w.status}">${statusText[w.status]}</span> ${cov}${w.pending ? ` · <span class="sg-count">${w.pending} suggested</span>` : ''}</small>` : ''}
+  const short = (iso) => fmtDate(iso, { day: 'numeric', month: 'short' });
+
+  // One calendar row per schedule week (team week order), one cell per day listing who works when.
+  const dayCell = (d, i) => {
+    const wkT = toMin(weekOf[d.week].startTime || '00:00');
+    const working = rows
+      .filter((r) => r.shifts[i])
+      .map((r) => ({ r, v: r.shifts[i], key: (toMin(r.shifts[i]) - wkT + 1440) % 1440 }))
+      .sort((x, y) => x.key - y.key || x.r.name.localeCompare(y.r.name));
+    const off = rows.filter((r) => r.shifts[i] === null);
+    const notGenerated = rows.length && rows.every((r) => r.shifts[i] === '');
+    const cls = ['cal-day', !d.inMonth && 'out', d.date === today && 'today', !d.priorityDay && 'nonoffice'].filter(Boolean).join(' ');
+    return `<td class="${cls}">
+      <div class="cal-date"><b>${Number(d.date.slice(8))}</b>${d.inMonth ? '' : `<span>${fmtDate(d.date, { month: 'short' })}</span>`}${working.length ? `<span class="cal-n" title="${working.length} working">${working.length}</span>` : ''}</div>
+      ${
+        notGenerated
+          ? '<div class="cal-empty">—</div>'
+          : `<ul class="cal-list">${working
+              .map(({ r, v }) => {
+                const nd = wkT > 0 && toMin(v) < wkT;
+                return `<li class="${r.id === myEmployeeId ? 'me' : ''}" title="${esc(r.name)} · ${v}–${endOf(v, team.shift_hours)}${nd ? ' (next calendar day)' : ''}"><span class="t ${shiftClass(v)}">${v}${nd ? '<sup>+1</sup>' : ''}</span><span class="n">${esc(r.name)}</span></li>`;
+              })
+              .join('')}</ul>
+             ${off.length ? `<div class="cal-off" title="Off: ${esc(off.map((r) => r.name).join(', '))}">Off: ${off.map((r) => `<span class="${r.id === myEmployeeId ? 'me' : ''}">${esc(r.name)}</span>`).join(', ')}</div>` : ''}`
+      }
+    </td>`;
+  };
+  const weekHead = (w) => {
+    const cov = w.status === 'none' ? '' : w.fullCoverage ? `<span class="ok-text">✓ ${w.coverage === 'priority' ? 'Office time' : '24/7'}</span>` : `<span class="bad-text">${w.uncoveredHours}h uncovered</span>`;
+    return `<th scope="row" class="cal-week">
+      <button type="button" class="linkish" data-week="${w.week}">${short(w.week)} – ${short(w.end)}</button>
+      <span class="pill small ${w.status === 'none' ? '' : w.status}">${statusText[w.status]}</span>
+      ${cov ? `<small>${cov}</small>` : ''}
+      ${w.pending ? `<small class="sg-count">${w.pending} suggestion${w.pending === 1 ? '' : 's'}</small>` : ''}
+      <button type="button" class="ghost small" data-week="${w.week}">Open week ›</button>
     </th>`;
   };
-
-  const cell = (r, i) => {
-    const v = r.shifts[i];
-    const d = days[i];
-    const wkStart = i === 0 || days[i - 1].week !== d.week ? ' wk-start' : '';
-    if (v === '') return `<td class="m${wkStart}"><span class="mchip none">·</span></td>`;
-    if (v === null) return `<td class="m${wkStart}"><span class="mchip off">Off</span></td>`;
-    const nd = T(d.week) > 0 && toMin(v) < T(d.week);
-    return `<td class="m${wkStart}" title="${esc(r.name)} · ${d.name} ${fmtDate(d.date, { day: 'numeric', month: 'short' })} · ${v}–${endOf(v, team.shift_hours)}${nd ? ' (next calendar day)' : ''}"><span class="mchip ${shiftClass(v)}">${v}${nd ? '<sup>+1</sup>' : ''}</span></td>`;
-  };
-  const onDuty = days.map((_, i) => rows.filter((r) => r.shifts[i]).length);
-  const shiftsOf = (r) => r.shifts.filter((s) => s).length;
-
-  const body = rows.length
-    ? rows
-        .map(
-          (r) => `<tr class="${r.active ? '' : 'inactive'} ${r.id === myEmployeeId ? 'me' : ''}">
-            <th scope="row" class="emp"><span class="name">${esc(r.name)}</span>${r.id === myEmployeeId ? '<span class="tag you">You</span>' : ''}<small class="muted">${shiftsOf(r)} shifts</small></th>
-            ${days.map((_, i) => cell(r, i)).join('')}
-          </tr>`,
-        )
-        .join('')
-    : `<tr><td colspan="${days.length + 1}" class="muted center">No employees in this team yet.</td></tr>`;
+  const calRows = weeks
+    .map((w) => {
+      const idx = days.map((d, i) => (d.week === w.week ? i : -1)).filter((i) => i >= 0);
+      return `<tr>${weekHead(w)}${idx.map((i) => dayCell(days[i], i)).join('')}</tr>`;
+    })
+    .join('');
+  const headNames = days.slice(0, 7).map((d) => WEEKDAYS[SHORT_DAYS.indexOf(d.name)]);
 
   const generated = weeks.filter((w) => w.status !== 'none').length;
   const gaps = weeks.filter((w) => w.status !== 'none' && !w.fullCoverage);
   const locked = weeks.filter((w) => w.status === 'locked').length;
+  const monthIdx = days.map((d, i) => (d.inMonth ? i : -1)).filter((i) => i >= 0);
+  const mine = myEmployeeId && rows.find((r) => r.id === myEmployeeId);
 
   $app.innerHTML = `
     <div class="toolbar">
@@ -1013,25 +1019,21 @@ async function renderMonth(seq, teams) {
       <div class="stat ${generated === weeks.length ? 'ok' : ''}"><span>Weeks</span><b>${generated} of ${weeks.length} generated</b><small>${locked} locked · weeks start ${WEEKDAYS[team.week_start_day]}</small></div>
       <div class="stat ${generated && !gaps.length ? 'ok' : gaps.length ? 'bad' : ''}"><span>Coverage</span><b>${!generated ? '—' : gaps.length ? `${gaps.length} week${gaps.length === 1 ? '' : 's'} with gaps` : 'All covered'}</b><small>${gaps.length ? 'Open a week to see where' : 'Every generated week meets its coverage'}</small></div>
       <div class="stat"><span>Office time</span><b>${team.priority_start}–${team.priority_end}</b><small>${prioDaysLabel(team)}</small></div>
-      <div class="stat"><span>Shifts</span><b>${team.shift_hours}h × 5 days</b><small>${BANDS.map((b) => `<span><i class="dot ${b.cls}"></i>${b.label}</span>`).join('')}</small></div>
+      ${
+        mine
+          ? `<div class="stat"><span>Your shifts</span><b>${monthIdx.filter((i) => mine.shifts[i]).length} this month</b><small>${monthLabel(data.month)}</small></div>`
+          : `<div class="stat"><span>Shifts</span><b>${team.shift_hours}h × 5 days</b><small>${BANDS.map((b) => `<span><i class="dot ${b.cls}"></i>${b.label}</span>`).join('')}</small></div>`
+      }
     </div>
     ${!generated && rows.length ? `<div class="card notice">${canManage ? 'Nothing scheduled this month yet. Use <b>Schedule a month</b> to generate every week from a start date.' : 'The schedule for this month hasn’t been published yet.'}</div>` : ''}
     <section class="card flush">
       <div class="table-wrap">
-        <table class="grid month">
-          <thead>
-            <tr><th class="emp" rowspan="2" scope="col">Employee</th>${spans.map(band).join('')}</tr>
-            <tr>${days
-              .map(
-                (d, i) => `<th scope="col" class="${d.date === today ? 'today' : ''}${d.priorityDay ? '' : ' nonoffice'}${i === 0 || days[i - 1].week !== d.week ? ' wk-start' : ''}">${d.name.slice(0, 2)}<small>${Number(d.date.slice(8))}</small></th>`,
-              )
-              .join('')}</tr>
-          </thead>
-          <tbody>${body}</tbody>
-          ${rows.length ? `<tfoot><tr><th scope="row" class="emp"><span class="name">Working</span><small class="muted">per day</small></th>${onDuty.map((n, i) => `<td class="m${i === 0 || days[i - 1].week !== days[i].week ? ' wk-start' : ''}">${n}</td>`).join('')}</tr></tfoot>` : ''}
+        <table class="cal">
+          <thead><tr><th class="cal-week" scope="col">Week</th>${headNames.map((n) => `<th scope="col">${n}</th>`).join('')}</tr></thead>
+          <tbody>${calRows}</tbody>
         </table>
       </div>
-      <div class="legend"><span>Shift start times · <b>Off</b> = day off · <b>·</b> = week not generated</span>${weeks.some((w) => toMin(w.startTime || '00:00') > 0) ? '<span><sup>+1</sup> starts the next calendar day</span>' : ''}<span>Click a week to view, edit or lock it</span></div>
+      <div class="legend">${BANDS.map((b) => `<span><i class="dot ${b.cls}"></i>${b.label}</span>`).join('')}<span>Times are shift starts (${team.shift_hours}h shifts)</span>${weeks.some((w) => toMin(w.startTime || '00:00') > 0) ? '<span><sup>+1</sup> starts the next calendar day</span>' : ''}<span>Open a week to edit or lock it</span></div>
     </section>`;
 
   wireDashboardCommon(team, { month: data.month, suggestStart: data.month === thisMonth ? today : `${data.month}-01` });
@@ -1047,9 +1049,10 @@ async function renderMonth(seq, teams) {
     }),
   );
   $('#copy')?.addEventListener('click', async () => {
+    // Employees down, dates of this month across, like the week copy.
     const clean = (v) => String(v).replace(/[\t\r\n]+/g, ' ');
-    const header = ['Employee', ...days.map((d) => `${d.name} ${fmtDate(d.date, { day: 'numeric', month: 'short', year: 'numeric' })}`)];
-    const lines = rows.map((r) => [clean(r.name), ...r.shifts.map((v) => (v ? `${v}-${endOf(v, team.shift_hours)}` : v === null ? 'Off' : ''))]);
+    const header = ['Employee', ...monthIdx.map((i) => `${days[i].name} ${fmtDate(days[i].date, { day: 'numeric', month: 'short', year: 'numeric' })}`)];
+    const lines = rows.map((r) => [clean(r.name), ...monthIdx.map((i) => { const v = r.shifts[i]; return v ? `${v}-${endOf(v, team.shift_hours)}` : v === null ? 'Off' : ''; })]);
     try {
       await copyText([header, ...lines].map((c) => c.join('\t')).join('\r\n'));
       toast(`Copied ${monthLabel(data.month)} · paste into Excel`);

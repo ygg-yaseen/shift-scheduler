@@ -991,14 +991,17 @@ route('GET', '/api/schedule/month', (ctx) => {
   const team = loadTeam(ctx.query.team);
   const m = /^(\d{4})-(\d{2})$/.exec(ctx.query.month ?? '');
   if (!m || +m[2] < 1 || +m[2] > 12) fail(400, 'month must be YYYY-MM');
-  const first = `${m[1]}-${m[2]}-01`;
-  const last = addDaysISO(addMonthISO(first), -1);
-  const n = daysBetween(first, last) + 1;
+  const monthFirst = `${m[1]}-${m[2]}-01`;
+  const monthLast = addDaysISO(addMonthISO(monthFirst), -1);
+  // Whole schedule weeks, so the calendar shows complete rows (days outside the month are marked).
+  const covering = weeksCovering(team, monthFirst, monthLast);
+  const first = covering[0];
+  const n = daysBetween(first, addDaysISO(covering.at(-1), 6)) + 1;
   const dates = Array.from({ length: n }, (_, i) => addDaysISO(first, i));
   const rows = new Map();
   const weeks = [];
   const days = [];
-  for (const week of weeksCovering(team, first, last)) {
+  for (const week of covering) {
     const p = schedulePayload(team, week, user);
     const a = p.analysis;
     weeks.push({
@@ -1022,7 +1025,7 @@ route('GET', '/api/schedule/month', (ctx) => {
     }
     for (let d = 0; d < 7; d++) {
       const i = daysBetween(first, addDaysISO(week, d));
-      if (i >= 0 && i < n) days[i] = { date: dates[i], week, day: d, name: p.dayNames[d], priorityDay: !!(team.priority_days >> weekdayOf(dates[i]) & 1) };
+      if (i >= 0 && i < n) days[i] = { date: dates[i], week, day: d, name: p.dayNames[d], inMonth: dates[i] >= monthFirst && dates[i] <= monthLast, priorityDay: !!(team.priority_days >> weekdayOf(dates[i]) & 1) };
     }
   }
   // Removed employees only show if they were on a schedule this month.
