@@ -699,9 +699,9 @@ async function renderDashboard(seq) {
     ${locked ? `<p class="lock-note muted small">Locked by ${esc(schedule.locked_by)} on ${new Date(schedule.locked_at).toLocaleString()}. Locked weeks can’t be regenerated or edited.</p>` : ''}
     ${stats}
     ${emptyHint}
-    ${sgPanel}
     ${suggestHint}
-    <section class="card flush">
+    <div class="dash-body ${sgPanel || problemsHtml ? 'has-side' : ''}">
+    <section class="card flush dash-main">
       <div class="table-wrap">
         <table class="grid">
           <thead><tr><th scope="col" class="emp">Employee</th>
@@ -720,7 +720,8 @@ async function renderDashboard(seq) {
           : ''
       }
     </section>
-    ${problemsHtml}`;
+    ${sgPanel || problemsHtml ? `<aside class="dash-side">${sgPanel}${problemsHtml}</aside>` : ''}
+    </div>`;
 
   wireDashboardCommon(team, { month: dates[3].slice(0, 7), suggestStart: state.week });
   $('#prev').addEventListener('click', () => ((state.week = addDays(state.week, -7)), render()));
